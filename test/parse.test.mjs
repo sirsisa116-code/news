@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { build } from '../build.mjs';
+import { inline, lead, parseArticle, parseName, plain, summaryOf } from '../app/parse.js';
+
+const links = (s) => inline(s).filter((t) => t.k === 'link').map((t) => [t.s, t.url]);
+
+test('ファイル名から日付と便を判定する', () => {
+  assert.equal(parseName('2027-01-04-morning.md').dateText, '2027年1月4日(月)');
+  for (const bad of ['2027-02-30-noon.md', '2027-01-04-night.md', 'memo.md']) assert.equal(parseName(bad), null);
+});
+
+test('裸のURLとリンクをサイト名にする', () => {
+  assert.deepEqual(links('続伸 https://jp.reuters.com/a/b_(c)。次'), [['ロイター', 'https://jp.reuters.com/a/b_(c)']]);
+  assert.deepEqual(links('(https://www.nikkei.com/x?a=1&b=2)'), [['日経', 'https://www.nikkei.com/x?a=1&b=2']]);
+  assert.deepEqual(links('(https://www.example.com/x)です'), [['example.com', 'https://www.example.com/x']]);
+  assert.deepEqual(links('[みんかぶ](https://fx.minkabu.jp/n/1)'), [['みんかぶ', 'https://fx.minkabu.jp/n/1']]);
+  assert.deepEqual(links('[https://www.cnbc.com/a](https://www.cnbc.com/a)'), [['CNBC', 'https://www.cnbc.com/a']]);
+  assert.deepEqual(links('<https://kabutan.jp/>'), [['株探', 'https://kabutan.jp/']]);
+  assert.equal(links('https://a.example/1 https://b.example/2').length, 2);
+});
+
+test('http(s)以外のリンクは無効にする', () => {
+  assert.deepEqual(links('[x](javascript:alert(1)) [y](data:text/html,1)'), []);
+});
+
+test('サマリーから出典だけを取り除く', () => {
+  const u = 'https://example.com/a';
+  for (const s of [`円安 ${u}`, `円安(出典: ${u})`, `円安\uFF08出典\uFF1A${u}\uFF09`, `円安 [ロイター](${u})`,
+    `円安 出典: [ロイター](${u})、[日経](${u})`, `**円安** (${u})`, `円安\n出典: ${u}`]) assert.equal(lead(s), '円安', s);
+  assert.equal(lead(`[日銀](${u})が据え置き`), '日銀が据え置き');
+  assert.equal(plain(`円安 ${u}`), '円安 example.com');
+});
+
+test('入れ子の箇条書き、表、続きの行を読む', () => {
+  const a = parseArticle('## 為替\n- A\n  続き\n  - B\n  - C\n- D\n\n|時刻|指標|\n|---|---|\n|22:30|雇用|\n');
+  const [list, table] = a.sections[0].blocks;
+  assert.equal(list.items.length, 2);
+  assert.equal(list.items[0].s, 'A\n続き');
+  assert.equal(list.items[0].sub[0].items.length, 2);
+  assert.deepEqual(table.rows[1], ['22:30', '雇用']);
+});
+
+test('作成時刻は全角コロンでも読む', () => {
+  assert.equal(parseArticle('# 【マーケット朝刊】\n作成\uFF1A2027-01-04 07:31\n').created, '2027-01-04 07:31');
+});
+
+test('崩れた記事でも読める範囲で返す', () => {
+  assert.deepEqual(parseArticle('').sections, []);
+  assert.deepEqual(summaryOf(parseArticle('見出しのない文章だけ')), ['見出しのない文章だけ']);
+  assert.equal(parseArticle('```markdown\n# 【マーケット朝刊】\n##為替\n・円安\n```').sections[0].title, '為替');
+  assert.equal(parseArticle('## A\n```\n- x\n## B\n- y').sections.length, 2);
+  const broken = parseArticle('## \n| a | b\n- **閉じない\n[x](http://\n```\n途中');
+  assert.ok(broken.sections.length);
+});
+
+test('ビルドは崩れた記事で止まらず、本番があればサンプルを外す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'news-'));
+  const src = join(dir, 'news');
+  const out = join(dir, 'dist');
+  mkdirSync(src);
+  assert.ok(build(src, out).articles.every((a) => a.sample));
+  writeFileSync(join(src, '2027-01-04-noon.md'), Buffer.from([0xff, 0xfe, 0x00, 0x23]));
+  writeFileSync(join(src, '2027-01-04-morning.md'), '');
+  writeFileSync(join(src, 'メモ.md'), 'x');
+  mkdirSync(join(src, '2027-01-05-noon.md'));
+  const index = build(src, out);
+  assert.deepEqual(index.articles.map((a) => a.id), ['2027-01-04-noon', '2027-01-04-morning']);
+  assert.ok(!readFileSync(join(out, 'sw.js'), 'utf8').includes('__VERSION__'));
+});

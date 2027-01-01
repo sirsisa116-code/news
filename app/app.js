@@ -1,0 +1,496 @@
+import { inline, parseArticle, parseName } from './parse.js';
+
+const $bar = document.getElementById('bar');
+const $main = document.getElementById('main');
+const PAGE_DAYS = 30;
+
+/* ---------- 小道具 ---------- */
+
+/** 要素を作る。子の文字列は必ずテキストとして入るので、HTMLとしては解釈されない */
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+
+// github.io では他のページと保存領域が共通なので、名前に接頭辞を付ける
+function makeSet(name) {
+  const key = `market-news:${name}`;
+  const read = () => {
+    try {
+      const v = JSON.parse(localStorage.getItem(key));
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  };
+  let items = new Set(read());
+  addEventListener('storage', (e) => { if (e.key === key) items = new Set(read()); });
+  return {
+    has: (id) => items.has(id),
+    set(id, on) {
+      if (on === items.has(id)) return;
+      on ? items.add(id) : items.delete(id);
+      try { localStorage.setItem(key, JSON.stringify([...items])); } catch { /* 保存できなくても閲覧は続ける */ }
+    },
+  };
+}
+const read = makeSet('read');
+const stars = makeSet('stars');
+
+/* ---------- データの取得と端末への保存 ---------- */
+
+const openCache = () => caches.open('market-news-data').catch(() => null);
+
+async function fetchOk(url, options) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(15000), ...options });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res;
+}
+
+/** 内容の識別子(hash)付きで取得する。同じ内容が端末にあれば通信しない */
+async function getVersioned(path, hash) {
+  const url = `${path}?v=${hash}`;
+  const cache = await openCache();
+  const hit = await cache?.match(url);
+  if (hit) return hit.text();
+  try {
+    const text = await (await fetchOk(url)).text();
+    if (cache) {
+      try {
+        await cache.delete(path, { ignoreSearch: true });
+        await cache.put(url, new Response(text));
+      } catch { /* 容量不足などで保存できなくても表示はする */ }
+    }
+    return text;
+  } catch (e) {
+    const old = await cache?.match(path, { ignoreSearch: true });
+    if (old) return old.text();
+    throw e;
+  }
+}
+
+let index = null; // 記事一覧。新しい順
+let status = '';
+let refreshing = null;
+const clock = () => new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+
+function setStatus(text) {
+  status = text;
+  const el = document.querySelector('.status');
+  if (el) el.textContent = text;
+}
+
+const validIndex = (d) => ({
+  summary: Array.isArray(d.summary) ? d.summary : [],
+  search: Array.isArray(d.search) ? d.search : [],
+  articles: d.articles.map((a) => ({ ...parseName(a.id), ...a })),
+});
+
+/** 一覧は毎回サーバーに問い合わせる。通信できないときだけ端末の控えが残る */
+function refresh() {
+  refreshing ??= (async () => {
+    setStatus('更新を確認中');
+    try {
+      const text = await (await fetchOk(`data/index.json?t=${Date.now()}`, { cache: 'no-store' })).text();
+      const next = validIndex(JSON.parse(text));
+      const changed = JSON.stringify(next) !== JSON.stringify(index);
+      index = next;
+      const cache = await openCache();
+      await cache?.put('data/index.json', new Response(text)).catch(() => {});
+      setStatus(`${clock()} 更新`);
+      if (changed) onIndexChanged();
+    } catch {
+      setStatus(navigator.onLine ? '更新できません' : 'オフライン');
+      if (!index) {
+        index = { articles: [], summary: [], search: [], failed: true };
+        render();
+      }
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
+}
+
+function onIndexChanged() {
+  const route = parseRoute();
+  // 記事を読んでいる途中は本文を描き直さず、前後の便へのリンクだけ更新する
+  if (route.name === 'article' && $main.querySelector('.article')) {
+    $main.querySelector('.pager')?.replaceWith(pager(route.id));
+  } else if (route.name === 'search' && $main.querySelector('#q')) runSearch();
+  else render({ keepScroll: true });
+}
+
+/* ---------- 画面の切り替え ---------- */
+
+const scrolls = new Map();
+let current = '';
+let lastList = '#/';
+let renderId = 0;
+
+function parseRoute() {
+  const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
+  const [name, id] = path.split('/');
+  if (name === 'a' && id) return { name: 'article', id, section: new URLSearchParams(query).get('s') };
+  return { name: name === 'search' || name === 'saved' ? name : 'home' };
+}
+
+function render({ keepScroll = false } = {}) {
+  const route = parseRoute();
+  const mine = ++renderId;
+  document.body.classList.toggle('reading', route.name === 'article');
+  const tab = { home: '#/', search: '#/search', saved: '#/saved' }[route.name];
+  for (const a of document.querySelectorAll('#tabs a')) {
+    a.getAttribute('href') === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  }
+  if (tab) lastList = tab;
+  if (!index) {
+    listBar('マーケットニュース');
+    $main.replaceChildren(h('p', { class: 'note' }, '読み込み中です。'));
+    return;
+  }
+  const y = keepScroll ? scrollY : route.name === 'article' ? 0 : scrolls.get(tab) ?? 0;
+  if (route.name === 'article') renderArticle(route, () => mine === renderId);
+  else ({ home: renderHome, search: renderSearch, saved: renderSaved })[route.name]();
+  scrollTo(0, y);
+}
+
+history.scrollRestoration = 'manual';
+addEventListener('scroll', () => { scrolls.set(current, scrollY); }, { passive: true });
+addEventListener('hashchange', () => {
+  current = location.hash.split('?')[0] || '#/';
+  render();
+  $main.focus({ preventScroll: true });
+});
+
+function listBar(title) {
+  document.title = title;
+  $bar.replaceChildren(h('div', { class: 'bar-row' },
+    h('h1', {}, title),
+    h('button', { class: 'status', type: 'button', 'aria-label': '更新を確認', 'aria-live': 'polite', onclick: refresh }, status)));
+}
+
+/* ---------- 一覧 ---------- */
+
+const time = (a) => a.created?.slice(-5).replace(/^ /, '') ?? '';
+const sampleTag = (a) => a.sample && h('span', { class: 'tag' }, 'サンプル');
+const unread = (a) => !read.has(a.id) && h('span', { class: 'sr' }, '未読');
+
+function row(a) {
+  return h('a', { class: `row${read.has(a.id) ? ' read' : ''}`, href: `#/a/${a.id}` },
+    h('span', { class: 'dot' }), h('b', {}, a.label, unread(a)),
+    h('span', { class: 'lead' }, a.lead || '(サマリーなし)'));
+}
+
+function byDay(list) {
+  const days = Map.groupBy ? Map.groupBy(list, (a) => a.date) : list.reduce(
+    (m, a) => m.set(a.date, [...(m.get(a.date) ?? []), a]), new Map());
+  return [...days.values()].map((items) => h('section', {},
+    h('h2', { class: 'day' }, items[0].dateText, sampleTag(items[0])), items.map(row)));
+}
+
+let daysShown = PAGE_DAYS;
+function renderHome() {
+  listBar('マーケットニュース');
+  const [latest, ...rest] = index.articles;
+  if (!latest) {
+    $main.replaceChildren(h('p', { class: 'note' }, index.failed
+      ? '記事一覧を取得できませんでした。通信できる場所で、右上の表示を押すと再取得します。'
+      : '記事はまだありません。'));
+    return;
+  }
+  const isRead = read.has(latest.id);
+  const days = byDay(rest);
+  $main.replaceChildren(
+    h('a', { class: 'latest', href: `#/a/${latest.id}` },
+      h('h2', {}, !isRead && h('span', { class: 'dot' }), `${latest.label} ${latest.dateText}`, unread(latest), sampleTag(latest)),
+      time(latest) && h('p', { class: 'meta' }, `${time(latest)} 作成`),
+      index.summary.length
+        ? h('ol', {}, index.summary.map((s) => h('li', {}, s)))
+        : h('p', { class: 'note' }, 'サマリーを読み取れませんでした。本文を開いて確認してください。'),
+      h('span', { class: 'more' }, '記事を読む')),
+    ...days.slice(0, daysShown));
+  if (days.length > daysShown) {
+    $main.append(h('button', { class: 'wide', type: 'button', onclick: () => {
+      daysShown += PAGE_DAYS;
+      render({ keepScroll: true });
+    } }, 'さらに前の記事を表示'));
+  }
+}
+
+function renderSaved() {
+  listBar('保存した記事');
+  const list = index.articles.filter((a) => stars.has(a.id));
+  $main.replaceChildren(...(list.length ? byDay(list)
+    : [h('p', { class: 'note' }, '保存した記事はありません。記事の右上にある星を押すと、ここに並びます。')]));
+}
+
+/* ---------- 記事 ---------- */
+
+const tokens = (list) => list.map((t) => {
+  if (t.k === 'text') return t.s;
+  if (t.k === 'br') return h('br');
+  if (t.k === 'code') return h('code', {}, t.s);
+  if (t.k === 'b') return h('strong', {}, tokens(t.c));
+  return h('a', { class: 'src', href: t.url, target: '_blank', rel: 'noopener noreferrer' }, t.s);
+});
+const rich = (s) => tokens(inline(s));
+
+function block(b) {
+  if (b.t === 'h') return h('h3', {}, rich(b.s));
+  if (b.t === 'code') return h('pre', {}, b.s);
+  if (b.t === 'list') {
+    return h(b.start ? 'ol' : 'ul', { start: b.start > 1 && b.start },
+      b.items.map((i) => h('li', {}, rich(i.s), i.sub.map(block))));
+  }
+  if (b.t === 'table') {
+    const [head, ...rows] = b.rows;
+    return h('div', { class: 'scroll', tabindex: '0' }, h('table', {},
+      h('thead', {}, h('tr', {}, head.map((c) => h('th', {}, rich(c))))),
+      h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, rich(c))))))));
+  }
+  return h('p', {}, rich(b.s));
+}
+
+function pager(id) {
+  const i = index.articles.findIndex((a) => a.id === id);
+  const link = (a, cls, text) => a && h('a', { class: cls, href: `#/a/${a.id}` },
+    h('span', {}, text), `${a.dateText.replace(/^\d+年/, '')} ${a.label}`);
+  return h('nav', { class: 'pager', 'aria-label': '前後の便' },
+    link(index.articles[i + 1], 'prev', '前の便'), i > 0 && link(index.articles[i - 1], 'next', '次の便'));
+}
+
+const STAR = 'M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z';
+function starButton(id) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', STAR);
+  svg.append(path);
+  const label = h('span', {});
+  const btn = h('button', { class: 'star', type: 'button', onclick: () => { stars.set(id, !stars.has(id)); show(); } }, svg, label);
+  const show = () => {
+    btn.setAttribute('aria-pressed', stars.has(id));
+    label.textContent = stars.has(id) ? '保存済み' : '保存';
+  };
+  show();
+  return btn;
+}
+
+function jump(el) {
+  if (el.tagName === 'DETAILS') el.open = true;
+  el.scrollIntoView();
+}
+
+function closeToc() {
+  document.getElementById('toc')?.remove();
+  document.querySelector('.toc-btn')?.setAttribute('aria-expanded', 'false');
+}
+addEventListener('click', (e) => { if (!$bar.contains(e.target)) closeToc(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') closeToc(); });
+
+function articleBar(id, sections) {
+  const toc = sections.length > 0 && h('button', { class: 'toc-btn', type: 'button', 'aria-expanded': 'false', onclick: (e) => {
+    if (document.getElementById('toc')) return closeToc();
+    e.currentTarget.setAttribute('aria-expanded', 'true');
+    $bar.append(h('div', { id: 'toc' }, sections.map(({ title, el }) =>
+      h('button', { type: 'button', onclick: () => { closeToc(); jump(el); } }, title))));
+  } }, '目次');
+  $bar.replaceChildren(h('div', { class: 'bar-row' },
+    h('a', { href: lastList }, { '#/search': '検索に戻る', '#/saved': '保存に戻る' }[lastList] ?? '一覧に戻る'),
+    h('div', { class: 'bar-actions' }, toc, id && starButton(id))));
+}
+
+async function renderArticle({ id, section }, isCurrent) {
+  const a = index.articles.find((x) => x.id === id);
+  articleBar(a?.id, []);
+  if (!a) {
+    document.title = '記事が見つかりません';
+    $main.replaceChildren(h('p', { class: 'note' }, 'この記事は見つかりませんでした。削除されたか、まだ一覧に届いていません。'));
+    return;
+  }
+  document.title = `${a.label} ${a.dateText}`;
+  $main.replaceChildren(h('p', { class: 'note' }, '読み込み中です。'));
+  let md;
+  try {
+    md = await getVersioned(`news/${a.id}.md`, a.hash);
+  } catch {
+    if (!isCurrent()) return;
+    $main.replaceChildren(
+      h('p', { class: 'note' }, 'この記事を取得できませんでした。オフラインで読めるのは、一度開いた記事だけです。'),
+      h('button', { class: 'wide', type: 'button', onclick: () => render() }, 'もう一度読み込む'), pager(a.id));
+    return;
+  }
+  if (!isCurrent()) return;
+
+  const toc = [];
+  let body;
+  try {
+    body = parseArticle(md).sections.map((s) => {
+      const content = h('div', { class: 'body' }, s.blocks.map(block));
+      if (!s.title) return h('section', { class: 'plain' }, content);
+      const el = h('details', { class: 'sec', open: true }, h('summary', {}, h('h2', {}, s.title)), content);
+      toc.push({ title: s.title, el });
+      return el;
+    });
+  } catch {
+    body = [h('div', { class: 'body' }, h('pre', {}, md))];
+  }
+  if (!body.length) body = [h('p', { class: 'note' }, 'この記事は本文が空です。')];
+  articleBar(a.id, toc);
+  $main.replaceChildren(h('article', { class: 'article' },
+    h('h1', {}, `${a.label} ${a.dateText}`, sampleTag(a)),
+    h('p', { class: 'meta' }, a.created ? `作成 ${a.created}` : '作成時刻の記載なし'),
+    body, pager(a.id)));
+  read.set(a.id, true);
+  const target = section !== null && $main.querySelectorAll('.article > section, .article > details')[+section];
+  if (target) jump(target);
+}
+
+/* ---------- 検索 ---------- */
+
+const query = { text: '', edition: '' };
+const shards = new Map(); // 月 -> { hash, items }
+let searchId = 0;
+
+const fold = (s) => s.normalize('NFKC');
+function terms() {
+  return fold(query.text).toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+async function loadShard({ m, hash }) {
+  const have = shards.get(m);
+  if (have?.hash === hash) return have.items;
+  const items = JSON.parse(await getVersioned(`data/search-${m}.json`, hash));
+  for (const it of items) it.s = it.s.map(([t, lines]) => [fold(t), lines.map(fold)]);
+  shards.set(m, { hash, items });
+  return items;
+}
+
+function highlight(text, words) {
+  const low = text.toLowerCase();
+  const first = Math.min(...words.map((w) => low.indexOf(w)).filter((i) => i >= 0));
+  const from = Math.max(0, first - 24);
+  const cut = text.slice(from, from + 110);
+  const out = [from > 0 ? '…' : ''];
+  const lowCut = cut.toLowerCase();
+  let pos = 0;
+  while (pos < cut.length) {
+    let at = -1;
+    let len = 0;
+    for (const w of words) {
+      const i = lowCut.indexOf(w, pos);
+      if (i >= 0 && (at < 0 || i < at || (i === at && w.length > len))) { at = i; len = w.length; }
+    }
+    if (at < 0) break;
+    out.push(cut.slice(pos, at), h('mark', {}, cut.slice(at, at + len)));
+    pos = at + len;
+  }
+  out.push(cut.slice(pos), from + 110 < text.length ? '…' : '');
+  return out;
+}
+
+/** すべての語を含む記事を探し、語が出てくる行を2行まで抜き出す */
+function match(item, words) {
+  const all = item.s.flatMap(([t, l]) => [t, ...l]).join('\n').toLowerCase();
+  if (!words.every((w) => all.includes(w))) return null;
+  const lines = [];
+  item.s.forEach(([title, body], section) => {
+    for (const text of [title, ...body]) {
+      const score = words.filter((w) => text.toLowerCase().includes(w)).length;
+      if (score) lines.push({ section, title: text === title ? '' : title, text, score });
+    }
+  });
+  return lines.sort((x, y) => y.score - x.score).slice(0, 2);
+}
+
+async function runSearch(restoreY = 0) {
+  const mine = ++searchId;
+  const $out = document.getElementById('results');
+  if (!$out) return;
+  const words = terms();
+  if (!words.length) {
+    $out.replaceChildren(h('p', { class: 'note' }, 'キーワードを空白で区切ると、すべてを含む記事に絞り込みます。'));
+    return;
+  }
+  const byId = new Map(index.articles.map((a) => [a.id, a]));
+  const loaded = await Promise.all(index.search.map((s) => loadShard(s).catch(() => null)));
+  if (mine !== searchId || !$out.isConnected) return;
+  const hits = loaded.flatMap((items) => items ?? [])
+    .map((it) => ({ a: byId.get(it.id), it }))
+    .filter(({ a }) => a && (!query.edition || a.edition === query.edition))
+    .map(({ a, it }) => ({ a, lines: match(it, words) }))
+    .filter((x) => x.lines);
+  const missing = loaded.filter((x) => !x).length;
+  const LIMIT = 100;
+  $out.replaceChildren(
+    h('p', { class: 'note', role: 'status' },
+      hits.length ? `${hits.length}件の記事` : '見つかりませんでした。',
+      hits.length > LIMIT && `(新しい${LIMIT}件を表示)`,
+      missing > 0 && ` ${missing}か月分は取得できず、検索の対象外です。`),
+    ...hits.slice(0, LIMIT).map(({ a, lines }) => h('a', { class: 'hit', href: `#/a/${a.id}?s=${lines[0].section}` },
+      h('b', {}, `${a.dateText} ${a.label}`), sampleTag(a),
+      lines.map((l) => h('p', {}, l.title && h('span', {}, l.title), highlight(l.text, words))))));
+  if (restoreY) scrollTo(0, restoreY);
+}
+
+function renderSearch() {
+  listBar('検索');
+  let timer;
+  const search = () => runSearch();
+  const options = [['', 'すべて'], ['morning', '朝刊'], ['noon', '昼報'], ['evening', '夕刊']];
+  const input = h('input', { id: 'q', type: 'search', placeholder: '記事の本文から探す', 'aria-label': 'キーワード',
+    autocomplete: 'off', enterkeyhint: 'search',
+    oninput: (e) => { query.text = e.target.value; clearTimeout(timer); timer = setTimeout(search, 200); },
+    onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) e.target.blur(); } });
+  input.value = query.text;
+  $main.replaceChildren(input,
+    h('fieldset', { class: 'filter' }, h('legend', { class: 'sr' }, '便で絞り込む'),
+      options.map(([value, label]) => h('label', {},
+        h('input', { type: 'radio', name: 'edition', value, checked: query.edition === value,
+          onchange: () => { query.edition = value; search(); } }), h('span', {}, label)))),
+    h('div', { id: 'results' }));
+  runSearch(scrolls.get('#/search'));
+}
+
+/* ---------- 起動 ---------- */
+
+let appUpdated = false;
+function onReturn() {
+  if (document.visibilityState !== 'visible') return;
+  // アプリ自体が新しくなっていたら、記事を読んでいないときに入れ替える
+  if (appUpdated && parseRoute().name !== 'article') return location.reload();
+  refresh();
+  navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {});
+}
+document.addEventListener('visibilitychange', onReturn);
+addEventListener('pageshow', (e) => { if (e.persisted) onReturn(); });
+addEventListener('online', onReturn);
+addEventListener('offline', () => setStatus('オフライン'));
+
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { appUpdated = had; });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
+navigator.storage?.persist?.().catch(() => {});
+
+current = location.hash.split('?')[0] || '#/';
+render();
+// 端末の控えがあれば先に表示し、並行して最新を取りに行く
+const fresh = refresh();
+openCache().then((c) => c?.match('data/index.json')).then((r) => r?.json()).then((d) => {
+  if (d && (!index || index.failed)) {
+    index = validIndex(d);
+    render();
+  }
+}).catch(() => {});
+await fresh;

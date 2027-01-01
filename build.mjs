@@ -1,0 +1,87 @@
+// news/ の記事から一覧と検索用データを作り、公開用の dist/ を出力する。
+// 使い方: node build.mjs [記事フォルダ] [出力先]
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArticle, parseName, plain, summaryOf, textLines } from './app/parse.js';
+
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const hash = (...parts) => {
+  const h = createHash('sha256');
+  for (const p of parts) h.update(p);
+  return h.digest('hex').slice(0, 12);
+};
+
+function readArticles(dir, sample) {
+  const found = [];
+  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+    if (name.startsWith('.')) continue;
+    const info = name.endsWith('.md') ? parseName(name) : null;
+    if (!info) {
+      console.warn(`[スキップ] ファイル名が規則と違います: ${name}`);
+      continue;
+    }
+    try {
+      const md = readFileSync(join(dir, name), 'utf8');
+      const entry = { id: info.id, hash: hash(md), created: '', lead: '' };
+      if (sample) entry.sample = true;
+      const item = { ...info, md, entry, summary: [], sections: [] };
+      try {
+        const a = parseArticle(md);
+        item.summary = summaryOf(a);
+        item.sections = a.sections.map((s) => [s.title, textLines(s.blocks).map(plain).filter(Boolean)]);
+        entry.created = a.created;
+        entry.lead = (item.summary[0] ?? '').slice(0, 80);
+        if (!a.sections.length) console.warn(`[注意] 本文が空です: ${name}`);
+      } catch (e) {
+        console.warn(`[注意] 解析できないため原文のまま載せます: ${name}: ${e.message}`);
+        item.sections = [['', md.split('\n').filter(Boolean)]];
+      }
+      found.push(item);
+    } catch (e) {
+      console.warn(`[スキップ] 読み込めません: ${name}: ${e.message}`);
+    }
+  }
+  return found;
+}
+
+export function build(newsDir = join(ROOT, 'news'), out = join(ROOT, 'dist'), samplesDir = join(ROOT, 'samples')) {
+  // 本番の記事が1本でもあれば、サンプルは載せない
+  let articles = readArticles(newsDir, false);
+  if (!articles.length) articles = readArticles(samplesDir, true);
+  articles.sort((a, b) => (a.sortKey < b.sortKey ? 1 : -1));
+
+  rmSync(out, { recursive: true, force: true });
+  cpSync(join(ROOT, 'app'), out, { recursive: true });
+  mkdirSync(join(out, 'data'));
+  mkdirSync(join(out, 'news'));
+
+  const months = new Map();
+  for (const a of articles) {
+    writeFileSync(join(out, 'news', `${a.id}.md`), a.md);
+    const m = a.date.slice(0, 7);
+    if (!months.has(m)) months.set(m, []);
+    months.get(m).push({ id: a.id, s: a.sections });
+  }
+  const index = { articles: articles.map((a) => a.entry), summary: articles[0]?.summary ?? [], search: [] };
+  for (const [m, list] of months) {
+    const json = JSON.stringify(list);
+    writeFileSync(join(out, 'data', `search-${m}.json`), json);
+    index.search.push({ m, hash: hash(json) });
+  }
+  writeFileSync(join(out, 'data', 'index.json'), JSON.stringify(index));
+
+  // 画面側のファイルが変わったときだけ Service Worker を更新する
+  const shell = readdirSync(join(ROOT, 'app'), { recursive: true, withFileTypes: true })
+    .filter((f) => f.isFile())
+    .map((f) => join(f.parentPath, f.name))
+    .sort();
+  const version = hash(...shell.map((f) => readFileSync(f)));
+  const sw = join(out, 'sw.js');
+  writeFileSync(sw, readFileSync(sw, 'utf8').replace('__VERSION__', version));
+  console.log(`${articles.length}本の記事を出力しました${articles[0]?.entry.sample ? '(サンプル)' : ''}`);
+  return index;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) build(process.argv[2], process.argv[3]);
