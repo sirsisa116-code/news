@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { build } from '../build.mjs';
-import { itemsOf, inline, lead, parseArticle, parseName, plain, summaryOf } from '../app/parse.js';
+import { itemsOf, inline, lead, numbersOf, parseArticle, parseName, plain, splitHead, summaryOf } from '../app/parse.js';
 import { classify } from '../app/topics.js';
 
 const links = (s) => inline(s).filter((t) => t.k === 'link').map((t) => [t.s, t.url]);
@@ -99,4 +99,15 @@ test('まとめは最新の便として扱わず、分野別にも入れない',
   assert.deepEqual(index.articles[0].summary, ['2027-01-02-weekly']);
   const shard = JSON.parse(readFileSync(join(out, 'data', 'topics-2027-01.json')));
   assert.deepEqual(shard.map((x) => x.s.length), [0, 1]);
+});
+
+test('項目の見出しと主要な数字を読む', () => {
+  assert.deepEqual(splitHead('【円安が進む】ドル円は…'), { head: '円安が進む', body: 'ドル円は…' });
+  assert.equal(splitHead('普通の文【注】').head, '');
+  const a = parseArticle('## サマリー\n- 【円安が進む】長い説明\n## 主要な数字\n| 指標 | 値 | 前日比 | 時点 |\n|---|---|---|---|\n| ドル円 | 162.97円 | +0.54円 | 12/31終値 |\n| VIX | 未確認 | | |\n');
+  assert.deepEqual(summaryOf(a), ['円安が進む']);
+  assert.deepEqual(numbersOf(a), [['ドル円', '162.97円', '+0.54円', '12/31終値'], ['VIX', '未確認', '', '']]);
+  assert.deepEqual(numbersOf(parseArticle('## 主要な数字\n- ドル円 | 162円 | +1円\n')), [['ドル円', '162円', '+1円', '']]);
+  assert.deepEqual(numbersOf(parseArticle('## 為替\n- x')), []);
+  assert.deepEqual(itemsOf(a.sections[1]), []);
 });

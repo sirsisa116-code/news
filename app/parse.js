@@ -230,6 +230,26 @@ function parseBlocks(lines) {
   return blocks;
 }
 
+/** 項目の先頭にある【見出し】を本文と分ける。なければ head は空 */
+export function splitHead(src) {
+  const m = /^\s*【([^【】\n]{2,60})】\s*([\s\S]*)$/.exec(src);
+  return m ? { head: m[1].trim(), body: m[2] } : { head: '', body: src };
+}
+
+const NUMBERS = /主要な(数字|指標)/;
+
+/** 「主要な数字」の表を [名前, 値, 前日比, 時点] の並びで返す */
+export function numbersOf(article) {
+  const sec = article.sections.find((s) => NUMBERS.test(s.title));
+  const rows = (sec?.blocks ?? []).flatMap((b) => {
+    if (b.t === 'table') return b.rows.slice(1);
+    if (b.t === 'list') return b.items.map((i) => i.s.split(/[|\uFF5C]/));
+    return [];
+  });
+  return rows.filter((r) => r.length >= 2 && r[0].trim()).slice(0, 9)
+    .map((r) => [0, 1, 2, 3].map((i) => lead(r[i] ?? '')));
+}
+
 /** 記事全体を解析する。形式が崩れていても、読める範囲で必ず結果を返す */
 export function parseArticle(md) {
   let lines = String(md).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
@@ -290,7 +310,7 @@ export function summaryOf(article) {
   const pick = (blocks) => {
     const list = blocks.find((b) => b.t === 'list');
     const src = list ? list.items.map((i) => i.s) : textLines(blocks.filter((b) => b.t !== 'h'));
-    return src.map(lead).filter(Boolean).slice(0, 3);
+    return src.map((x) => splitHead(x).head || lead(x)).filter(Boolean).slice(0, 3);
   };
   if (named) {
     const lines = pick(named.blocks);
@@ -305,7 +325,7 @@ export function summaryOf(article) {
 
 /** 分野別の仕分けに使う項目(箇条書きの1項目、または表の1行)を取り出す */
 export function itemsOf(section) {
-  if (/サマリ|要約|summary/i.test(section.title)) return [];
+  if (/サマリ|要約|summary/i.test(section.title) || NUMBERS.test(section.title)) return [];
   const whole = (i) => [i.s, ...textLines(i.sub)].join('\n');
   return section.blocks
     .flatMap((b) => (b.t === 'list' ? b.items.map(whole) : b.t === 'table' ? b.rows.slice(1).map((r) => r.join(' / ')) : []))

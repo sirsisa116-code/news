@@ -150,7 +150,7 @@ a.src { display: inline-block; max-width: 100%; margin: 6px 8px 0 0; padding: 3p
 .body pre { white-space: pre-wrap; font-size: .875rem; line-height: 1.7; background: var(--panel); border-radius: 8px; padding: 12px; margin: 0 0 12px; }
 .body code { font-size: .9em; background: var(--panel); border-radius: 4px; padding: 1px 4px; }
 .scroll { overflow-x: auto; margin-bottom: 14px; }
-table { border-collapse: collapse; min-width: 100%; font-size: .875rem; line-height: 1.6; font-variant-numeric: tabular-nums; }
+table { border-collapse: collapse; min-width: 100%; font-size: .8125rem; line-height: 1.6; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; vertical-align: top; padding: 9px 12px 9px 0; border-bottom: 1px solid var(--line); min-width: 4.2em; overflow-wrap: normal; }
 th { color: var(--sub); font-weight: 600; white-space: nowrap; }
 .pager { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding-top: 14px; }
@@ -188,7 +188,19 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; }
 .item + .item { border-top: 1px solid var(--line); }
 .item p { font-size: .875rem; line-height: 1.8; }
 .item .clip { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.open { min-height: 40px; color: var(--accent); font-size: .8125rem; }
+.item h3 { font-size: .9375rem; line-height: 1.65; margin-bottom: 6px; }
+.acts { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.open { min-height: 44px; color: var(--accent); font-size: .8125rem; }
 .srcs { margin: 2px 0 6px; line-height: 1.5; }
 .from { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; font-size: .875rem; text-decoration: none; }
 .bar-gap { width: 60px; }
+
+/* 主要な数字 */
+.numbers { background: var(--card); border-radius: 16px; padding: 20px 20px 14px; margin-bottom: 18px; }
+.numbers dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px 12px; margin: 0; }
+.numbers dt { font-size: .75rem; color: var(--sub); line-height: 1.5; }
+.numbers dd { margin: 0; font-size: .75rem; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.numbers dd.val { font-size: .9375rem; font-weight: 700; line-height: 1.6; letter-spacing: -.01em; }
+.numbers dd.at { font-size: .6875rem; color: var(--sub); }
+.numbers .meta { margin-top: 14px; font-size: .75rem; }
+.hl { display: block; line-height: 1.65; margin-bottom: 4px; }

@@ -1,4 +1,4 @@
-import { inline, lead, parseArticle, parseName } from './parse.js';
+import { inline, lead, parseArticle, parseName, splitHead } from './parse.js';
 import { TOPICS } from './topics.js';
 
 const $bar = document.getElementById('bar');
@@ -116,6 +116,7 @@ const validIndex = (d) => ({
   search: Array.isArray(d.search) ? d.search : [],
   topics: Array.isArray(d.topics) ? d.topics : [],
   latest: d.latest,
+  numbers: Array.isArray(d.numbers?.rows) && parseName(d.numbers.id) ? d.numbers : null,
   articles: d.articles.filter((a) => parseName(a.id)).map((a) => ({ ...parseName(a.id), ...a })),
 });
 
@@ -241,6 +242,16 @@ function hero(a, summary) {
     h('span', { class: 'more' }, a.digest ? 'まとめを読む' : '記事を読む', icon('go')));
 }
 
+/** 主要な数字。上げ下げの色分けはしない */
+function numbersCard({ id, rows }) {
+  const a = parseName(id);
+  return h('section', { class: 'numbers', 'aria-label': '主要な数字' },
+    h('dl', {}, rows.map(([name, value, change, at]) => h('div', {},
+      h('dt', {}, name), h('dd', { class: 'val' }, value || '未確認'),
+      change && h('dd', {}, change), at && h('dd', { class: 'at' }, at)))),
+    h('p', { class: 'meta' }, `${a.dateText.replace(/^\d+年/, '')} ${a.label}の時点`));
+}
+
 let daysShown = PAGE_DAYS;
 function renderHome() {
   listBar('マーケットニュース');
@@ -252,7 +263,7 @@ function renderHome() {
     return;
   }
   const days = byDay(index.articles.filter((a) => a !== latest));
-  $main.replaceChildren(hero(latest, index.summary), ...days.slice(0, daysShown));
+  $main.replaceChildren(...(index.numbers ? [numbersCard(index.numbers)] : []), hero(latest, index.summary), ...days.slice(0, daysShown));
   if (days.length > daysShown) {
     $main.append(h('button', { class: 'wide', type: 'button', onclick: () => {
       daysShown += PAGE_DAYS;
@@ -307,18 +318,23 @@ async function loadTopicItems() {
   return { items, missing: loaded.filter((x) => !x).length };
 }
 
-/** 分野別の1項目。文章は3行で省略し、出典は文章の下にまとめる */
+/** 分野別の1項目。見出しがあれば見出しだけ、なければ文章の先頭3行を見せる */
 function topicItem({ a, section, md }) {
-  const links = inline(md).filter((t) => t.k === 'link');
-  const text = h('p', { class: 'clip' }, lead(md));
+  const { head, body } = splitHead(md);
+  const links = inline(body).filter((t) => t.k === 'link');
+  const text = h('p', { class: head ? '' : 'clip', hidden: !!head }, lead(body));
+  const labels = head ? ['詳しく', '閉じる'] : ['続きを表示', '閉じる'];
+  let on = false;
   const open = h('button', { class: 'open', type: 'button', 'aria-expanded': 'false', onclick: () => {
-    const on = text.classList.toggle('clip');
-    open.setAttribute('aria-expanded', String(!on));
-    open.textContent = on ? '続きを表示' : '閉じる';
-  } }, '続きを表示');
-  return h('div', { class: 'item' }, text, open,
+    on = !on;
+    if (head) text.hidden = !on;
+    else text.classList.toggle('clip', !on);
+    open.setAttribute('aria-expanded', String(on));
+    open.textContent = labels[+on];
+  } }, labels[0]);
+  return h('div', { class: 'item' }, head && h('h3', {}, head), text,
     links.length > 0 && h('div', { class: 'srcs' }, tokens(links)),
-    h('a', { class: 'from', href: `#/a/${a.id}?s=${section}` }, badge(a), '記事で読む'));
+    h('div', { class: 'acts' }, h('a', { class: 'from', href: `#/a/${a.id}?s=${section}` }, badge(a), '記事で読む'), open));
 }
 
 async function renderTopics({ id }, isCurrent, y) {
@@ -390,7 +406,10 @@ function block(b) {
   if (b.t === 'code') return h('pre', {}, b.s);
   if (b.t === 'list') {
     return h(b.start ? 'ol' : 'ul', { start: b.start > 1 && b.start },
-      b.items.map((i) => h('li', {}, rich(i.s), i.sub.map(block))));
+      b.items.map((i) => {
+        const { head, body } = splitHead(i.s);
+        return h('li', {}, head && h('strong', { class: 'hl' }, head), rich(body), i.sub.map(block));
+      }));
   }
   if (b.t === 'table') {
     const [head, ...rows] = b.rows;

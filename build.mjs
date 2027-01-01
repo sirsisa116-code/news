@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { itemsOf, lead, parseArticle, parseName, plain, summaryOf, textLines } from './app/parse.js';
+import { itemsOf, lead, numbersOf, parseArticle, parseName, plain, summaryOf, textLines } from './app/parse.js';
 import { classify } from './app/topics.js';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -27,11 +27,12 @@ function readArticles(dir, sample) {
       const md = readFileSync(join(dir, name), 'utf8');
       const entry = { id: info.id, hash: hash(md), created: '', lead: '' };
       if (sample) entry.sample = true;
-      const item = { ...info, md, entry, summary: [], sections: [], topics: [] };
+      const item = { ...info, md, entry, summary: [], sections: [], topics: [], numbers: [] };
       try {
         const a = parseArticle(md);
         item.summary = summaryOf(a);
         item.sections = a.sections.map((s) => [s.title, textLines(s.blocks).map(plain).filter(Boolean)]);
+        if (!info.digest) item.numbers = numbersOf(a);
         // まとめは元の記事と重複するので、分野別には載せない
         if (!info.digest) {
           item.topics = a.sections.flatMap((s, i) => itemsOf(s)
@@ -80,10 +81,12 @@ export function build(newsDir = join(ROOT, 'news'), out = join(ROOT, 'dist'), sa
   };
   for (const a of articles) writeFileSync(join(out, 'news', `${a.id}.md`), a.md);
   const latest = articles.find((a) => !a.digest) ?? articles[0];
+  const numbered = articles.find((a) => a.numbers.length);
   const index = {
     articles: articles.map((a) => a.entry),
     latest: latest?.id,
     summary: latest?.summary ?? [],
+    numbers: numbered ? { id: numbered.id, rows: numbered.numbers } : null,
     search: shards('search', (a) => a.sections),
     topics: shards('topics', (a) => a.topics),
   };
