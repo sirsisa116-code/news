@@ -6,9 +6,10 @@
 
 ## 仕組み
 
-1. 定期タスクが `news/YYYY-MM-DD-{morning|noon|evening}.md` をmainにpushする
-2. GitHub Actions(`.github/workflows/deploy.yml`)が `build.mjs` を実行し、GitHub Pagesに公開する
-3. アプリは開いたときと戻ったときに、記事一覧の最新を取りに行く
+1. 定期タスクがニュースの要約をメールで送る
+2. 別の定期タスク「ニュースアプリ保存」(朝刊・昼報・夕刊)が約15分後にそのメールを読み、`news/YYYY-MM-DD-{morning|noon|evening}.md` としてmainにpushする
+3. GitHub Actions(`.github/workflows/deploy.yml`)が `build.mjs` を実行し、GitHub Pagesに公開する
+4. アプリは開いたときと戻ったときに、記事一覧の最新を取りに行く
 
 依存パッケージはありません。既読と星は端末内だけに保存します。
 
@@ -41,7 +42,7 @@ http://localhost:8000/ を開きます。mainにpushすると公開されます�
 
 ## 記事が出ないとき
 
-1. `news/` にファイルがあるか。なければ定期タスクの実行結果を見る
+1. `news/` にファイルがあるか。なければ、要約メールが届いているかと「ニュースアプリ保存」の実行結果を見る
 2. Actionsタブの「公開」が成功しているか。失敗していたら開いて「Re-run all jobs」を押す
 3. アプリ右上の時刻を押して再取得する
 
