@@ -1,4 +1,5 @@
 import { inline, parseArticle, parseName } from './parse.js';
+import { TOPICS } from './topics.js';
 
 const $bar = document.getElementById('bar');
 const $main = document.getElementById('main');
@@ -23,6 +24,8 @@ const ICONS = {
   morning: 'M3 18h18M7 18a5 5 0 0 1 10 0M12 5v4M4.5 10.5l2 2M19.5 10.5l-2 2M7 21.5h10',
   noon: 'M16.5 12a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4',
   evening: 'M20 14.2A8.3 8.3 0 1 1 9.8 4a6.6 6.6 0 0 0 10.2 10.2z',
+  weekly: 'M5 5.5h14v14H5zM5 10h14M9 3.5v4M15 3.5v4M8.5 14.8h7',
+  monthly: 'M5 5.5h14v14H5zM5 10h14M9 3.5v4M15 3.5v4M8.5 13h7M8.5 16.2h7',
   star: 'M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z',
   toc: 'M8.5 6.5H20M8.5 12H20M8.5 17.5H20M4 6.5h.5M4 12h.5M4 17.5h.5',
   back: 'M14.5 5.5L8 12l6.5 6.5',
@@ -111,7 +114,9 @@ function setStatus(text) {
 const validIndex = (d) => ({
   summary: Array.isArray(d.summary) ? d.summary : [],
   search: Array.isArray(d.search) ? d.search : [],
-  articles: d.articles.map((a) => ({ ...parseName(a.id), ...a })),
+  topics: Array.isArray(d.topics) ? d.topics : [],
+  latest: d.latest,
+  articles: d.articles.filter((a) => parseName(a.id)).map((a) => ({ ...parseName(a.id), ...a })),
 });
 
 /** 一覧は毎回サーバーに問い合わせる。通信できないときだけ端末の控えが残る */
@@ -130,7 +135,7 @@ function refresh() {
     } catch {
       setStatus(navigator.onLine ? '更新できません' : 'オフライン');
       if (!index) {
-        index = { articles: [], summary: [], search: [], failed: true };
+        index = { articles: [], summary: [], search: [], topics: [], failed: true };
         render();
       }
     } finally {
@@ -160,26 +165,28 @@ function parseRoute() {
   const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
   const [name, id] = path.split('/');
   if (name === 'a' && id) return { name: 'article', id, section: new URLSearchParams(query).get('s') };
-  return { name: name === 'search' || name === 'saved' ? name : 'home' };
+  if (name === 'topics') return { name, id: TOPICS.some((t) => t.id === id) ? id : undefined };
+  return { name: ['search', 'saved', 'digest'].includes(name) ? name : 'home' };
 }
 
 function render({ keepScroll = false } = {}) {
   const route = parseRoute();
   const mine = ++renderId;
   document.body.classList.toggle('reading', route.name === 'article');
-  const tab = { home: '#/', search: '#/search', saved: '#/saved' }[route.name];
+  const tab = { home: '#/', digest: '#/digest', topics: '#/topics', search: '#/search', saved: '#/saved' }[route.name];
   for (const a of document.querySelectorAll('#tabs a')) {
     a.getAttribute('href') === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   }
-  if (tab) lastList = tab;
+  const here = tab && route.id ? `${tab}/${route.id}` : tab;
+  if (here) lastList = here;
   if (!index) {
     listBar('マーケットニュース');
     $main.replaceChildren(h('p', { class: 'note' }, '読み込み中です。'));
     return;
   }
-  const y = keepScroll ? scrollY : route.name === 'article' ? 0 : scrolls.get(tab) ?? 0;
+  const y = keepScroll ? scrollY : route.name === 'article' ? 0 : scrolls.get(here) ?? 0;
   if (route.name === 'article') renderArticle(route, () => mine === renderId);
-  else ({ home: renderHome, search: renderSearch, saved: renderSaved })[route.name]();
+  else ({ home: renderHome, digest: renderDigest, topics: renderTopics, search: renderSearch, saved: renderSaved })[route.name](route, () => mine === renderId, y);
   scrollTo(0, y);
 }
 
@@ -207,11 +214,11 @@ const unread = (a) => !read.has(a.id) && h('span', { class: 'sr' }, '未読');
 
 const badge = (a) => h('span', { class: `badge ${a.edition}` }, icon(a.edition), a.label);
 
-function row(a) {
+function row(a, title = a.label) {
   return h('a', { class: `row${read.has(a.id) ? ' read' : ''}`, href: `#/a/${a.id}` },
     h('span', { class: `tile ${a.edition}` }, icon(a.edition)),
     h('span', { class: 'row-text' },
-      h('span', { class: 'row-head' }, h('b', {}, a.label), time(a) && h('span', {}, time(a)),
+      h('span', { class: 'row-head' }, h('b', {}, title), time(a) && !a.digest && h('span', {}, time(a)),
         h('span', { class: 'dot' }), unread(a)),
       h('span', { class: 'lead' }, a.lead || '(サマリーなし)')));
 }
@@ -220,36 +227,126 @@ function byDay(list) {
   const days = Map.groupBy ? Map.groupBy(list, (a) => a.date) : list.reduce(
     (m, a) => m.set(a.date, [...(m.get(a.date) ?? []), a]), new Map());
   return [...days.values()].map((items) => h('section', {},
-    h('h2', { class: 'day' }, items[0].dateText, sampleTag(items[0])), h('div', { class: 'card' }, items.map(row))));
+    h('h2', { class: 'day' }, items[0].dayText, sampleTag(items[0])), h('div', { class: 'card' }, items.map((a) => row(a)))));
+}
+
+/** 大きく見せるカード。最新の便と、最新のまとめで使う */
+function hero(a, summary) {
+  return h('a', { class: 'latest', href: `#/a/${a.id}` },
+    h('div', { class: 'latest-head' }, badge(a), !read.has(a.id) && h('span', { class: 'new' }, '未読'), sampleTag(a)),
+    h('h2', {}, a.dateText, time(a) && !a.digest && h('span', {}, `${time(a)} 作成`)),
+    summary?.length
+      ? h('ol', {}, summary.map((s) => h('li', {}, s)))
+      : h('p', { class: 'note' }, 'サマリーを読み取れませんでした。本文を開いて確認してください。'),
+    h('span', { class: 'more' }, a.digest ? 'まとめを読む' : '記事を読む', icon('go')));
 }
 
 let daysShown = PAGE_DAYS;
 function renderHome() {
   listBar('マーケットニュース');
-  const [latest, ...rest] = index.articles;
+  const latest = index.articles.find((a) => a.id === index.latest) ?? index.articles[0];
   if (!latest) {
     $main.replaceChildren(h('p', { class: 'note' }, index.failed
       ? '記事一覧を取得できませんでした。通信できる場所で、右上の表示を押すと再取得します。'
       : '記事はまだありません。'));
     return;
   }
-  const isRead = read.has(latest.id);
-  const days = byDay(rest);
-  $main.replaceChildren(
-    h('a', { class: 'latest', href: `#/a/${latest.id}` },
-      h('div', { class: 'latest-head' }, badge(latest), !isRead && h('span', { class: 'new' }, '未読'), sampleTag(latest)),
-      h('h2', {}, latest.dateText, time(latest) && h('span', {}, `${time(latest)} 作成`)),
-      index.summary.length
-        ? h('ol', {}, index.summary.map((s) => h('li', {}, s)))
-        : h('p', { class: 'note' }, 'サマリーを読み取れませんでした。本文を開いて確認してください。'),
-      h('span', { class: 'more' }, '記事を読む', icon('go'))),
-    ...days.slice(0, daysShown));
+  const days = byDay(index.articles.filter((a) => a !== latest));
+  $main.replaceChildren(hero(latest, index.summary), ...days.slice(0, daysShown));
   if (days.length > daysShown) {
     $main.append(h('button', { class: 'wide', type: 'button', onclick: () => {
       daysShown += PAGE_DAYS;
       render({ keepScroll: true });
     } }, 'さらに前の記事を表示'));
   }
+}
+
+/** 1つだけ選べる横並びのボタン */
+function segmented(name, legend, options, current, onpick) {
+  return h('fieldset', { class: 'filter' }, h('legend', { class: 'sr' }, legend),
+    options.map(([value, label]) => h('label', {},
+      h('input', { type: 'radio', name, value, checked: current === value, onchange: () => onpick(value) }),
+      h('span', {}, label))));
+}
+
+/* ---------- まとめ ---------- */
+
+let digestKind = 'weekly';
+function renderDigest() {
+  listBar('まとめ');
+  const [latest, ...rest] = index.articles.filter((a) => a.edition === digestKind);
+  $main.replaceChildren(
+    segmented('digest', 'まとめの期間', [['weekly', '1週間'], ['monthly', '1か月']], digestKind, (v) => {
+      digestKind = v;
+      renderDigest();
+      $main.querySelector('input:checked').focus({ preventScroll: true });
+    }),
+    latest ? hero(latest, latest.summary) : h('p', { class: 'note' }, digestKind === 'weekly'
+      ? '1週間のまとめはまだありません。毎週土曜の朝に作成されます。'
+      : '1か月のまとめはまだありません。毎月1日の朝に、前の月の分が作成されます。'),
+    rest.length > 0 && h('h2', { class: 'day' }, '過去のまとめ'),
+    rest.length > 0 && h('div', { class: 'card' }, rest.map((a) => row(a, a.dateText))));
+}
+
+/* ---------- 分野別 ---------- */
+
+let period = 7;
+const PERIODS = [[7, '1週間'], [31, '1か月'], [0, 'すべて']];
+
+async function loadTopicItems() {
+  const newest = index.articles[0]?.date;
+  const from = period && newest
+    ? new Date(Date.parse(newest) - (period - 1) * 864e5).toISOString().slice(0, 10) : '';
+  const byId = new Map(index.articles.map((a) => [a.id, a]));
+  const wanted = index.topics.filter((t) => t.m >= from.slice(0, 7));
+  const loaded = await Promise.all(wanted.map((t) => loadShard('topics', t).catch(() => null)));
+  const items = loaded.flatMap((x) => x ?? []).flatMap(({ id, s }) => {
+    const a = byId.get(id);
+    return a && a.date >= from ? s.map(([section, md, topics]) => ({ a, section, md, topics })) : [];
+  });
+  return { items, missing: loaded.filter((x) => !x).length };
+}
+
+async function renderTopics({ id }, isCurrent, y) {
+  const topic = TOPICS.find((t) => t.id === id);
+  if (topic) {
+    document.title = topic.label;
+    $bar.replaceChildren(h('div', { class: 'bar-row' }, h('a', { href: '#/topics' }, icon('back'), '分野'), h('h1', {}, topic.label), h('span', { class: 'bar-gap' })));
+  } else listBar('分野別');
+  const $out = h('div', {}, h('p', { class: 'note' }, '読み込み中です。'));
+  $main.replaceChildren(segmented('period', '期間', PERIODS, period, (v) => { period = v; show(); }), $out);
+
+  async function show(restoreY = 0) {
+    const asked = period;
+    const { items, missing } = await loadTopicItems();
+    if (!isCurrent() || asked !== period) return;
+    const warn = missing > 0 && h('p', { class: 'note' }, `${missing}か月分は取得できませんでした。`);
+    if (topic) {
+      const hits = items.filter((x) => x.topics.includes(id));
+      const days = new Map();
+      for (const x of hits) days.set(x.a.date, [...(days.get(x.a.date) ?? []), x]);
+      const LIMIT = 60; // 日数
+      $out.replaceChildren(...[
+        h('p', { class: 'note', role: 'status' }, hits.length ? `${hits.length}件` : 'この期間に該当する項目はありません。'), warn,
+        ...[...days.values()].slice(0, LIMIT).map((list) => h('section', {},
+          h('h2', { class: 'day' }, list[0].a.dayText, sampleTag(list[0].a)),
+          h('div', { class: 'card' }, list.map((x) => h('div', { class: 'item body' },
+            h('p', {}, rich(x.md)),
+            h('a', { class: 'from', href: `#/a/${x.a.id}?s=${x.section}` }, badge(x.a), '記事で読む')))))),
+        days.size > LIMIT && h('p', { class: 'note' }, `新しい${LIMIT}日分を表示しています。古いものは検索で探せます。`),
+      ].filter(Boolean));
+    } else {
+      const count = (t) => items.filter((x) => x.topics.includes(t.id)).length;
+      const groups = [...new Set(TOPICS.map((t) => t.group))];
+      $out.replaceChildren(...[warn, ...groups.map((g) => h('section', {}, h('h2', { class: 'day' }, g),
+        h('div', { class: 'grid' }, TOPICS.filter((t) => t.group === g).map((t) => {
+          const n = count(t);
+          return h('a', { class: `topic${n ? '' : ' none'}`, href: `#/topics/${t.id}` }, h('b', {}, t.label), h('span', {}, `${n}件`));
+        }))))].filter(Boolean));
+    }
+    if (restoreY) scrollTo(0, restoreY);
+  }
+  await show(y);
 }
 
 function renderSaved() {
@@ -287,11 +384,15 @@ function block(b) {
 }
 
 function pager(id) {
-  const i = index.articles.findIndex((a) => a.id === id);
+  // まとめは同じ種類どうし、通常の便は通常の便どうしで移動する
+  const me = index.articles.find((a) => a.id === id);
+  const list = index.articles.filter((a) => (me?.digest ? a.edition === me.edition : !a.digest));
+  const i = list.indexOf(me);
   const link = (a, cls, text) => a && h('a', { class: cls, href: `#/a/${a.id}` },
     h('span', {}, text), `${a.dateText.replace(/^\d+年/, '')} ${a.label}`);
   return h('nav', { class: 'pager', 'aria-label': '前後の便' },
-    link(index.articles[i + 1], 'prev', '前の便'), i > 0 && link(index.articles[i - 1], 'next', '次の便'));
+    link(list[i + 1], 'prev', me?.digest ? '前のまとめ' : '前の便'),
+    i > 0 && link(list[i - 1], 'next', me?.digest ? '次のまとめ' : '次の便'));
 }
 
 function starButton(id) {
@@ -325,7 +426,7 @@ function articleBar(id, sections) {
       h('button', { type: 'button', onclick: () => { closeToc(); jump(el); } }, title))));
   } }, icon('toc'), '目次');
   $bar.replaceChildren(h('div', { class: 'bar-row' },
-    h('a', { href: lastList }, icon('back'), { '#/search': '検索', '#/saved': '保存' }[lastList] ?? '一覧'),
+    h('a', { href: lastList }, icon('back'), { '#/search': '検索', '#/saved': '保存', '#/digest': 'まとめ' }[lastList] ?? (lastList.startsWith('#/topics') ? '分野' : '一覧')),
     h('div', { class: 'bar-actions' }, toc, id && starButton(id))));
 }
 
@@ -388,12 +489,13 @@ function terms() {
   return fold(query.text).toLowerCase().split(/\s+/).filter(Boolean);
 }
 
-async function loadShard({ m, hash }) {
-  const have = shards.get(m);
+async function loadShard(name, { m, hash }) {
+  const key = `${name}-${m}`;
+  const have = shards.get(key);
   if (have?.hash === hash) return have.items;
-  const items = JSON.parse(await getVersioned(`data/search-${m}.json`, hash));
-  for (const it of items) it.s = it.s.map(([t, lines]) => [fold(t), lines.map(fold)]);
-  shards.set(m, { hash, items });
+  const items = JSON.parse(await getVersioned(`data/${key}.json`, hash));
+  if (name === 'search') for (const it of items) it.s = it.s.map(([t, lines]) => [fold(t), lines.map(fold)]);
+  shards.set(key, { hash, items });
   return items;
 }
 
@@ -444,11 +546,11 @@ async function runSearch(restoreY = 0) {
     return;
   }
   const byId = new Map(index.articles.map((a) => [a.id, a]));
-  const loaded = await Promise.all(index.search.map((s) => loadShard(s).catch(() => null)));
+  const loaded = await Promise.all(index.search.map((s) => loadShard('search', s).catch(() => null)));
   if (mine !== searchId || !$out.isConnected) return;
   const hits = loaded.flatMap((items) => items ?? [])
     .map((it) => ({ a: byId.get(it.id), it }))
-    .filter(({ a }) => a && (!query.edition || a.edition === query.edition))
+    .filter(({ a }) => a && (!query.edition || (query.edition === 'digest' ? a.digest : a.edition === query.edition)))
     .map(({ a, it }) => ({ a, lines: match(it, words) }))
     .filter((x) => x.lines);
   const missing = loaded.filter((x) => !x).length;
@@ -468,17 +570,14 @@ function renderSearch() {
   listBar('検索');
   let timer;
   const search = () => runSearch();
-  const options = [['', 'すべて'], ['morning', '朝刊'], ['noon', '昼報'], ['evening', '夕刊']];
+  const options = [['', 'すべて'], ['morning', '朝刊'], ['noon', '昼報'], ['evening', '夕刊'], ['digest', 'まとめ']];
   const input = h('input', { id: 'q', type: 'search', placeholder: '記事の本文から探す', 'aria-label': 'キーワード',
     autocomplete: 'off', enterkeyhint: 'search',
     oninput: (e) => { query.text = e.target.value; clearTimeout(timer); timer = setTimeout(search, 200); },
     onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) e.target.blur(); } });
   input.value = query.text;
   $main.replaceChildren(input,
-    h('fieldset', { class: 'filter' }, h('legend', { class: 'sr' }, '便で絞り込む'),
-      options.map(([value, label]) => h('label', {},
-        h('input', { type: 'radio', name: 'edition', value, checked: query.edition === value,
-          onchange: () => { query.edition = value; search(); } }), h('span', {}, label)))),
+    segmented('edition', '便で絞り込む', options, query.edition, (v) => { query.edition = v; search(); }),
     h('div', { id: 'results' }));
   runSearch(scrolls.get('#/search'));
 }

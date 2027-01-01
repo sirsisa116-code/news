@@ -2,23 +2,34 @@
 // HTML文字列は作らず、データ構造だけを返す。画面側は textContent で描画するため、
 // 記事にHTMLやスクリプトが混ざっていても、ただの文字として表示される。
 
-export const EDITIONS = { morning: '朝刊', noon: '昼報', evening: '夕刊' };
-const ORDER = { morning: 1, noon: 2, evening: 3 };
+export const EDITIONS = { morning: '朝刊', noon: '昼報', evening: '夕刊', weekly: '週まとめ', monthly: '月まとめ' };
+const ORDER = { morning: 1, noon: 2, evening: 3, weekly: 4, monthly: 5 };
 
 /** ファイル名から日付と便を判定する。規則に合わなければ null */
 export function parseName(name) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})-(morning|noon|evening)(?:\.md)?$/.exec(name);
+  const m = /^(\d{4})-(\d{2})-(\d{2})-(morning|noon|evening|weekly|monthly)(?:\.md)?$/.exec(name);
   if (!m) return null;
   const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
   if (d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) return null;
   const date = `${m[1]}-${m[2]}-${m[3]}`;
+  const day = `${+m[1]}年${+m[2]}月${+m[3]}日`;
+  const dayText = `${day}(${'日月火水木金土'[d.getUTCDay()]})`;
+  let dateText = dayText;
+  if (m[4] === 'monthly') dateText = `${+m[1]}年${+m[2]}月`;
+  if (m[4] === 'weekly') {
+    // ファイル名の日付を最終日とし、その週の月曜日から数える
+    const from = new Date(d - ((d.getUTCDay() + 6) % 7) * 864e5);
+    dateText = `${from.getUTCFullYear()}年${from.getUTCMonth() + 1}月${from.getUTCDate()}日〜${+m[2]}月${+m[3]}日`;
+  }
   return {
     id: `${date}-${m[4]}`,
     date,
     edition: m[4],
+    digest: m[4] === 'weekly' || m[4] === 'monthly',
     label: EDITIONS[m[4]],
     sortKey: `${date}-${ORDER[m[4]]}`,
-    dateText: `${+m[1]}年${+m[2]}月${+m[3]}日(${'日月火水木金土'[d.getUTCDay()]})`,
+    dayText, // 一覧の日付見出し
+    dateText, // 記事の表題
   };
 }
 
@@ -290,4 +301,13 @@ export function summaryOf(article) {
     if (lines.length) return lines;
   }
   return [];
+}
+
+/** 分野別の仕分けに使う項目(箇条書きの1項目、または表の1行)を取り出す */
+export function itemsOf(section) {
+  if (/サマリ|要約|summary/i.test(section.title)) return [];
+  const whole = (i) => [i.s, ...textLines(i.sub)].join('\n');
+  return section.blocks
+    .flatMap((b) => (b.t === 'list' ? b.items.map(whole) : b.t === 'table' ? b.rows.slice(1).map((r) => r.join(' / ')) : []))
+    .filter((s) => !(/特になし|未確認|該当なし/.test(s) && lead(s).length < 40));
 }

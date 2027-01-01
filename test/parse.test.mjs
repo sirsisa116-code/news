@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { build } from '../build.mjs';
-import { inline, lead, parseArticle, parseName, plain, summaryOf } from '../app/parse.js';
+import { itemsOf, inline, lead, parseArticle, parseName, plain, summaryOf } from '../app/parse.js';
+import { classify } from '../app/topics.js';
 
 const links = (s) => inline(s).filter((t) => t.k === 'link').map((t) => [t.s, t.url]);
 
@@ -70,4 +71,32 @@ test('ビルドは崩れた記事で止まらず、本番があればサンプ�
   const index = build(src, out);
   assert.deepEqual(index.articles.map((a) => a.id), ['2027-01-04-noon', '2027-01-04-morning']);
   assert.ok(!readFileSync(join(out, 'sw.js'), 'utf8').includes('__VERSION__'));
+});
+
+test('まとめのファイル名から期間を出す', () => {
+  assert.equal(parseName('2027-01-02-weekly.md').dateText, '2026年12月28日〜1月2日');
+  assert.equal(parseName('2027-01-31-monthly.md').dateText, '2027年1月');
+});
+
+test('項目を分野に仕分ける', () => {
+  assert.deepEqual(classify('東京市場の大引け', '自動車が買われ、海運・商社へ資金が移った'), ['jp', 'auto', 'trading', 'transport']);
+  assert.deepEqual(classify('特集', 'メタルとディスコード'), []);
+  assert.deepEqual(classify('特集', 'エヌビディアとAMDが高い'), ['semicon']);
+  const [sum, fx] = parseArticle('## サマリー\n- ドル円\n## 為替\n- 特になし\n- ドル円は上昇\n  - 補足 https://example.com/a').sections;
+  assert.deepEqual(itemsOf(sum), []);
+  assert.deepEqual(itemsOf(fx), ['ドル円は上昇\n補足 https://example.com/a']);
+});
+
+test('まとめは最新の便として扱わず、分野別にも入れない', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'news-'));
+  const src = join(dir, 'news');
+  const out = join(dir, 'dist');
+  mkdirSync(src);
+  for (const n of ['2027-01-02-morning', '2027-01-02-weekly']) writeFileSync(join(src, `${n}.md`), `## サマリー\n- ${n}\n## 為替\n- ドル円は上昇\n`);
+  const index = build(src, out);
+  assert.equal(index.latest, '2027-01-02-morning');
+  assert.deepEqual(index.summary, ['2027-01-02-morning']);
+  assert.deepEqual(index.articles[0].summary, ['2027-01-02-weekly']);
+  const shard = JSON.parse(readFileSync(join(out, 'data', 'topics-2027-01.json')));
+  assert.deepEqual(shard.map((x) => x.s.length), [0, 1]);
 });

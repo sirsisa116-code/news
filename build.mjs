@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArticle, parseName, plain, summaryOf, textLines } from './app/parse.js';
+import { itemsOf, lead, parseArticle, parseName, plain, summaryOf, textLines } from './app/parse.js';
+import { classify } from './app/topics.js';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const hash = (...parts) => {
@@ -26,11 +27,17 @@ function readArticles(dir, sample) {
       const md = readFileSync(join(dir, name), 'utf8');
       const entry = { id: info.id, hash: hash(md), created: '', lead: '' };
       if (sample) entry.sample = true;
-      const item = { ...info, md, entry, summary: [], sections: [] };
+      const item = { ...info, md, entry, summary: [], sections: [], topics: [] };
       try {
         const a = parseArticle(md);
         item.summary = summaryOf(a);
         item.sections = a.sections.map((s) => [s.title, textLines(s.blocks).map(plain).filter(Boolean)]);
+        // まとめは元の記事と重複するので、分野別には載せない
+        if (!info.digest) {
+          item.topics = a.sections.flatMap((s, i) => itemsOf(s)
+            .map((md) => [i, md, classify(s.title, lead(md))]).filter((x) => x[2].length));
+        }
+        if (info.digest) entry.summary = item.summary;
         entry.created = a.created;
         entry.lead = (item.summary[0] ?? '').slice(0, 80);
         if (!a.sections.length) console.warn(`[注意] 本文が空です: ${name}`);
@@ -57,19 +64,29 @@ export function build(newsDir = join(ROOT, 'news'), out = join(ROOT, 'dist'), sa
   mkdirSync(join(out, 'data'));
   mkdirSync(join(out, 'news'));
 
-  const months = new Map();
-  for (const a of articles) {
-    writeFileSync(join(out, 'news', `${a.id}.md`), a.md);
-    const m = a.date.slice(0, 7);
-    if (!months.has(m)) months.set(m, []);
-    months.get(m).push({ id: a.id, s: a.sections });
-  }
-  const index = { articles: articles.map((a) => a.entry), summary: articles[0]?.summary ?? [], search: [] };
-  for (const [m, list] of months) {
-    const json = JSON.stringify(list);
-    writeFileSync(join(out, 'data', `search-${m}.json`), json);
-    index.search.push({ m, hash: hash(json) });
-  }
+  // 検索用と分野別のデータは月ごとに分け、変わった月だけ読み直せるようにする
+  const shards = (name, pick) => {
+    const months = new Map();
+    for (const a of articles) {
+      const m = a.date.slice(0, 7);
+      if (!months.has(m)) months.set(m, []);
+      months.get(m).push({ id: a.id, s: pick(a) });
+    }
+    return [...months].map(([m, list]) => {
+      const json = JSON.stringify(list);
+      writeFileSync(join(out, 'data', `${name}-${m}.json`), json);
+      return { m, hash: hash(json) };
+    });
+  };
+  for (const a of articles) writeFileSync(join(out, 'news', `${a.id}.md`), a.md);
+  const latest = articles.find((a) => !a.digest) ?? articles[0];
+  const index = {
+    articles: articles.map((a) => a.entry),
+    latest: latest?.id,
+    summary: latest?.summary ?? [],
+    search: shards('search', (a) => a.sections),
+    topics: shards('topics', (a) => a.topics),
+  };
   writeFileSync(join(out, 'data', 'index.json'), JSON.stringify(index));
 
   // 画面側のファイルが変わったときだけ Service Worker を更新する
