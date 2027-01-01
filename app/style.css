@@ -204,3 +204,10 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; }
 .numbers dd.at { font-size: .6875rem; color: var(--sub); }
 .numbers .meta { margin-top: 14px; font-size: .75rem; }
 .hl { display: block; line-height: 1.65; margin-bottom: 4px; }
+
+/* 幅の狭い端末で4列の表を収める */
+td:last-child, th:last-child { padding-right: 0; }
+@media (max-width: 380px) {
+  table { font-size: .75rem; }
+  th, td { padding-right: 8px; min-width: 3.4em; }
+}
