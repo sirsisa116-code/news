@@ -5,7 +5,7 @@ const PREFIX = 'market-news-shell-';
 const CACHE = PREFIX + VERSION;
 const SHELL = [
   './', 'style.css', 'app.js', 'parse.js', 'topics.js', 'schedule.js', 'theme.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+  'icons/app-192.png', 'icons/app-512.png', 'icons/app-apple-180.png',
 ];
 
 self.addEventListener('install', (e) => {
