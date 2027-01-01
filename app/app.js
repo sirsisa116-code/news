@@ -1,4 +1,4 @@
-import { inline, parseArticle, parseName } from './parse.js';
+import { inline, lead, parseArticle, parseName } from './parse.js';
 import { TOPICS } from './topics.js';
 
 const $bar = document.getElementById('bar');
@@ -307,6 +307,20 @@ async function loadTopicItems() {
   return { items, missing: loaded.filter((x) => !x).length };
 }
 
+/** 分野別の1項目。文章は3行で省略し、出典は文章の下にまとめる */
+function topicItem({ a, section, md }) {
+  const links = inline(md).filter((t) => t.k === 'link');
+  const text = h('p', { class: 'clip' }, lead(md));
+  const open = h('button', { class: 'open', type: 'button', 'aria-expanded': 'false', onclick: () => {
+    const on = text.classList.toggle('clip');
+    open.setAttribute('aria-expanded', String(!on));
+    open.textContent = on ? '続きを表示' : '閉じる';
+  } }, '続きを表示');
+  return h('div', { class: 'item' }, text, open,
+    links.length > 0 && h('div', { class: 'srcs' }, tokens(links)),
+    h('a', { class: 'from', href: `#/a/${a.id}?s=${section}` }, badge(a), '記事で読む'));
+}
+
 async function renderTopics({ id }, isCurrent, y) {
   const topic = TOPICS.find((t) => t.id === id);
   if (topic) {
@@ -330,11 +344,13 @@ async function renderTopics({ id }, isCurrent, y) {
         h('p', { class: 'note', role: 'status' }, hits.length ? `${hits.length}件` : 'この期間に該当する項目はありません。'), warn,
         ...[...days.values()].slice(0, LIMIT).map((list) => h('section', {},
           h('h2', { class: 'day' }, list[0].a.dayText, sampleTag(list[0].a)),
-          h('div', { class: 'card' }, list.map((x) => h('div', { class: 'item body' },
-            h('p', {}, rich(x.md)),
-            h('a', { class: 'from', href: `#/a/${x.a.id}?s=${x.section}` }, badge(x.a), '記事で読む')))))),
+          h('div', { class: 'card' }, list.map(topicItem)))),
         days.size > LIMIT && h('p', { class: 'note' }, `新しい${LIMIT}日分を表示しています。古いものは検索で探せます。`),
       ].filter(Boolean));
+      // 3行に収まっているものには「続きを表示」を出さない
+      for (const p of $out.querySelectorAll('.clip')) {
+        if (p.scrollHeight <= p.clientHeight + 2) p.parentElement.querySelector('.open').remove();
+      }
     } else {
       const count = (t) => items.filter((x) => x.topics.includes(t.id)).length;
       const groups = [...new Set(TOPICS.map((t) => t.group))];
