@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { itemsOf, lead, numbersOf, parseArticle, parseName, plain, summaryOf, textLines } from './app/parse.js';
+import { parseSchedule } from './app/schedule.js';
 import { classify } from './app/topics.js';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -17,7 +18,7 @@ const hash = (...parts) => {
 function readArticles(dir, sample) {
   const found = [];
   for (const name of existsSync(dir) ? readdirSync(dir) : []) {
-    if (name.startsWith('.')) continue;
+    if (name.startsWith('.') || name === 'schedule.md') continue;
     const info = name.endsWith('.md') ? parseName(name) : null;
     if (!info) {
       console.warn(`[スキップ] ファイル名が規則と違います: ${name}`);
@@ -54,6 +55,15 @@ function readArticles(dir, sample) {
   return found;
 }
 
+function readEvents(file) {
+  try {
+    return existsSync(file) ? parseSchedule(readFileSync(file, 'utf8')) : [];
+  } catch (e) {
+    console.warn(`[注意] 予定表を読めません: ${e.message}`);
+    return [];
+  }
+}
+
 export function build(newsDir = join(ROOT, 'news'), out = join(ROOT, 'dist'), samplesDir = join(ROOT, 'samples')) {
   // 本番の記事が1本でもあれば、サンプルは載せない
   let articles = readArticles(newsDir, false);
@@ -87,6 +97,7 @@ export function build(newsDir = join(ROOT, 'news'), out = join(ROOT, 'dist'), sa
     latest: latest?.id,
     summary: latest?.summary ?? [],
     numbers: numbered ? { id: numbered.id, rows: numbered.numbers } : null,
+    events: readEvents(join(newsDir, 'schedule.md')),
     search: shards('search', (a) => a.sections),
     topics: shards('topics', (a) => a.topics),
   };

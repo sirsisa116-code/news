@@ -236,6 +236,9 @@ export function splitHead(src) {
   return m ? { head: m[1].trim(), body: m[2] } : { head: '', body: src };
 }
 
+/** 保存時に「既報：」と付けられた、前の便から変わっていない項目か */
+export const isKnown = (src) => /^\s*【既報[:\uFF1A]/.test(src);
+
 const NUMBERS = /主要な(数字|指標)/;
 
 /** 「主要な数字」の表を [名前, 値, 前日比, 時点] の並びで返す */

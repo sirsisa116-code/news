@@ -4,7 +4,7 @@ const VERSION = '__VERSION__';
 const PREFIX = 'market-news-shell-';
 const CACHE = PREFIX + VERSION;
 const SHELL = [
-  './', 'style.css', 'app.js', 'parse.js', 'topics.js', 'manifest.webmanifest',
+  './', 'style.css', 'app.js', 'parse.js', 'topics.js', 'schedule.js', 'theme.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 

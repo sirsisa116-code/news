@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { build } from '../build.mjs';
-import { itemsOf, inline, lead, numbersOf, parseArticle, parseName, plain, splitHead, summaryOf } from '../app/parse.js';
+import { missingEditions, parseSchedule } from '../app/schedule.js';
+import { itemsOf, inline, lead, numbersOf, parseArticle, parseName, plain, splitHead, isKnown, summaryOf } from '../app/parse.js';
 import { classify } from '../app/topics.js';
 
 const links = (s) => inline(s).filter((t) => t.k === 'link').map((t) => [t.s, t.url]);
@@ -110,4 +111,31 @@ test('項目の見出しと主要な数字を読む', () => {
   assert.deepEqual(numbersOf(parseArticle('## 主要な数字\n- ドル円 | 162円 | +1円\n')), [['ドル円', '162円', '+1円', '']]);
   assert.deepEqual(numbersOf(parseArticle('## 為替\n- x')), []);
   assert.deepEqual(itemsOf(a.sections[1]), []);
+});
+
+test('予定表を日時順に読み、読めない行は飛ばす', () => {
+  const md = '# x\n\n| 日付 | 時刻 | 予定 | 予想 | 前回 | 出典 |\n|---|---|---|---|---|---|\n| 2027-01-08 | 22:30 | 雇用統計 | 7万人 | | https://a.example/ |\n| 2027-01-08 | 9:05 | 指標 | | | |\n| 2027-01-08 | | 会合 | | | |\n| 2027-02-30 | | 存在しない日 | | | |\n| 来週 | | 日付なし | | | |\n| 2027-01-08 | 9:05 | 指標 | | | |\n';
+  assert.deepEqual(parseSchedule(md).map((e) => [e.time, e.name]), [['09:05', '指標'], ['22:30', '雇用統計'], ['', '会合']]);
+  assert.deepEqual(parseSchedule('こわれた予定表'), []);
+});
+
+test('届いていない便だけを数える', () => {
+  const at = (s) => Date.parse(`${s}:00+09:00`);
+  const list = (...ids) => ids.map((id) => parseName(id));
+  const ids = (now, ...have) => missingEditions(at(now), list(...have)).map((m) => m.id);
+  // 2027-01-01は金曜。最初の記事より前の便は数えない
+  assert.deepEqual(ids('2027-01-01T23:00', '2027-01-01-evening'), []);
+  assert.deepEqual(ids('2027-01-02T08:00', '2027-01-01-evening'), []);
+  assert.deepEqual(ids('2027-01-02T08:10', '2027-01-01-evening'), ['2027-01-02-morning']);
+  assert.deepEqual(ids('2027-01-02T10:00', '2027-01-01-evening', '2027-01-02-morning'), ['2027-01-02-weekly']);
+  assert.deepEqual(ids('2027-01-03T20:00', '2027-01-01-evening'), []); // 日曜は休み
+  assert.deepEqual(ids('2027-01-05T07:00', '2027-01-04-morning', '2027-01-04-evening'), ['2027-01-04-noon']);
+  assert.deepEqual(ids('2027-02-01T10:00', '2027-01-29-evening', '2027-02-01-morning'), ['2027-01-31-monthly']);
+  assert.deepEqual(ids('2027-01-02T10:00'), []);
+});
+
+test('既報の印を見分ける', () => {
+  assert.ok(isKnown('【既報：介入額は0円】本文'));
+  assert.ok(!isKnown('【続報：介入額は0円】本文'));
+  assert.ok(!isKnown('【既報道の整理】本文'));
 });

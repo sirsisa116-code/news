@@ -1,4 +1,5 @@
-import { inline, lead, parseArticle, parseName, splitHead } from './parse.js';
+import { inline, lead, parseArticle, parseName, splitHead, isKnown } from './parse.js';
+import { eventTime, jstDate, missingEditions } from './schedule.js';
 import { TOPICS } from './topics.js';
 
 const $bar = document.getElementById('bar');
@@ -30,6 +31,8 @@ const ICONS = {
   toc: 'M8.5 6.5H20M8.5 12H20M8.5 17.5H20M4 6.5h.5M4 12h.5M4 17.5h.5',
   back: 'M14.5 5.5L8 12l6.5 6.5',
   go: 'M5 12h14M13 6l6 6-6 6',
+  light: 'M16 12a4 4 0 1 1-8 0a4 4 0 0 1 8 0M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4',
+  dark: 'M20 14.2A8.3 8.3 0 1 1 9.8 4a6.6 6.6 0 0 0 10.2 10.2z',
   refresh: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 3.5v4h-4',
 };
 function icon(name) {
@@ -103,6 +106,7 @@ async function getVersioned(path, hash) {
 let index = null; // 記事一覧。新しい順
 let status = '';
 let refreshing = null;
+let synced = false; // 最新の一覧を取得できているか
 const clock = () => new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
 
 function setStatus(text) {
@@ -117,6 +121,7 @@ const validIndex = (d) => ({
   topics: Array.isArray(d.topics) ? d.topics : [],
   latest: d.latest,
   numbers: Array.isArray(d.numbers?.rows) && parseName(d.numbers.id) ? d.numbers : null,
+  events: Array.isArray(d.events) ? d.events : [],
   articles: d.articles.filter((a) => parseName(a.id)).map((a) => ({ ...parseName(a.id), ...a })),
 });
 
@@ -131,12 +136,16 @@ function refresh() {
       index = next;
       const cache = await openCache();
       await cache?.put('data/index.json', new Response(text)).catch(() => {});
+      synced = true;
       setStatus(`${clock()} 更新`);
       if (changed) onIndexChanged();
+      showMissing();
     } catch {
+      synced = false;
+      showMissing();
       setStatus(navigator.onLine ? '更新できません' : 'オフライン');
       if (!index) {
-        index = { articles: [], summary: [], search: [], topics: [], failed: true };
+        index = { articles: [], summary: [], search: [], topics: [], events: [], failed: true };
         render();
       }
     } finally {
@@ -167,18 +176,18 @@ function parseRoute() {
   const [name, id] = path.split('/');
   if (name === 'a' && id) return { name: 'article', id, section: new URLSearchParams(query).get('s') };
   if (name === 'topics') return { name, id: TOPICS.some((t) => t.id === id) ? id : undefined };
-  return { name: ['search', 'saved', 'digest'].includes(name) ? name : 'home' };
+  return { name: ['search', 'saved', 'digest', 'events'].includes(name) ? name : 'home' };
 }
 
 function render({ keepScroll = false } = {}) {
   const route = parseRoute();
   const mine = ++renderId;
   document.body.classList.toggle('reading', route.name === 'article');
-  const tab = { home: '#/', digest: '#/digest', topics: '#/topics', search: '#/search', saved: '#/saved' }[route.name];
+  const tab = { home: '#/', digest: '#/digest', topics: '#/topics', search: '#/search', saved: '#/saved', events: '#/' }[route.name];
   for (const a of document.querySelectorAll('#tabs a')) {
     a.getAttribute('href') === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   }
-  const here = tab && route.id ? `${tab}/${route.id}` : tab;
+  const here = route.name === 'events' ? '#/events' : tab && route.id ? `${tab}/${route.id}` : tab;
   if (here) lastList = here;
   if (!index) {
     listBar('マーケットニュース');
@@ -187,7 +196,7 @@ function render({ keepScroll = false } = {}) {
   }
   const y = keepScroll ? scrollY : route.name === 'article' ? 0 : scrolls.get(here) ?? 0;
   if (route.name === 'article') renderArticle(route, () => mine === renderId);
-  else ({ home: renderHome, digest: renderDigest, topics: renderTopics, search: renderSearch, saved: renderSaved })[route.name](route, () => mine === renderId, y);
+  else ({ home: renderHome, digest: renderDigest, topics: renderTopics, search: renderSearch, saved: renderSaved, events: renderEvents })[route.name](route, () => mine === renderId, y);
   scrollTo(0, y);
 }
 
@@ -199,12 +208,35 @@ addEventListener('hashchange', () => {
   $main.focus({ preventScroll: true });
 });
 
+/** ライト/ダークの切り替え。押すと選択肢を出す */
+function themeButton() {
+  const btn = h('button', { class: 'theme-btn', type: 'button', title: '画面の明るさ', 'aria-label': '画面の明るさ', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => {
+    const had = document.getElementById('theme-menu');
+    closeMenus();
+    if (had) return;
+    btn.setAttribute('aria-expanded', 'true');
+    $bar.append(h('div', { id: 'theme-menu', role: 'menu', 'aria-label': '画面の明るさ' },
+      [['light', 'ライト'], ['dark', 'ダーク'], ['auto', '端末に合わせる']].map(([v, label]) =>
+        h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(window.theme.get() === v), onclick: () => {
+          window.theme.set(v);
+          closeMenus();
+          btn.focus();
+        } }, label))));
+  } });
+  btn.append(themeIcon());
+  return btn;
+}
+const themeIcon = () => icon(document.documentElement.dataset.theme);
+new MutationObserver(() => document.querySelector('.theme-btn')?.replaceChildren(themeIcon())).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+
 function listBar(title) {
   document.title = title;
   $bar.replaceChildren(h('div', { class: 'bar-row' },
     h('h1', {}, title),
-    h('button', { class: 'refresh', type: 'button', title: '更新を確認', onclick: refresh },
-      h('span', { class: 'status', 'aria-live': 'polite' }, status), icon('refresh'))));
+    h('div', { class: 'bar-actions' },
+      h('button', { class: 'refresh', type: 'button', title: '更新を確認', onclick: refresh },
+        h('span', { class: 'status', 'aria-live': 'polite' }, status), icon('refresh')),
+      themeButton())));
 }
 
 /* ---------- 一覧 ---------- */
@@ -252,6 +284,46 @@ function numbersCard({ id, rows }) {
     h('p', { class: 'meta' }, `${a.dateText.replace(/^\d+年/, '')} ${a.label}の時点`));
 }
 
+/** 届くはずの便がないことを知らせる。古い一覧で判断しないよう、最新を取得できたときだけ出す */
+function showMissing() {
+  const el = document.getElementById('missing');
+  if (!el) return;
+  const list = synced ? missingEditions(Date.now(), index.articles) : [];
+  el.replaceChildren(...(list.length ? [
+    h('b', {}, `${list.map((m) => `${m.dayText.replace(/^\d+年/, '')}の${m.label}`).join('、')}が届いていません`),
+    '要約メールが届いていれば、アプリへの保存で止まっています。メールもなければ、要約の作成で止まっています。',
+  ] : []));
+}
+
+const shortDay = (date) => parseName(`${date}-noon`).dayText.replace(/^\d+年/, '');
+
+function eventRow(e, when) {
+  const figures = [e.forecast && `予想 ${e.forecast}`, e.previous && `前回 ${e.previous}`].filter(Boolean);
+  const links = inline(e.src ?? '').filter((t) => t.k === 'link');
+  return h('div', { class: 'event' }, h('span', { class: 'when' }, when),
+    h('div', {}, h('b', {}, e.name), figures.map((f) => h('span', { class: 'meta' }, f)), tokens(links)));
+}
+
+/** ホームに出す直近の予定 */
+function eventsCard() {
+  const next = index.events.filter((e) => eventTime(e) >= Date.now());
+  if (!next.length) return [];
+  return [h('section', {}, h('h2', { class: 'day' }, '今後の予定'), h('div', { class: 'card events' },
+    next.slice(0, 3).map((e) => eventRow({ ...e, src: '' }, [shortDay(e.date), e.time && h('br'), e.time])),
+    h('a', { class: 'all', href: '#/events' }, `すべての予定(${next.length}件)`, icon('go'))))];
+}
+
+function renderEvents() {
+  document.title = '今後の予定';
+  $bar.replaceChildren(h('div', { class: 'bar-row' }, h('a', { href: '#/' }, icon('back'), 'ホーム'), h('h1', {}, '今後の予定'), themeButton()));
+  const today = jstDate(Date.now());
+  const days = new Map();
+  for (const e of index.events) if (e.date >= today) days.set(e.date, [...(days.get(e.date) ?? []), e]);
+  $main.replaceChildren(h('p', { class: 'note' }, days.size ? '日本時間。記事に出てきた予定をまとめたもので、変更されることがあります。' : '予定はまだありません。'),
+    ...[...days].map(([date, list]) => h('section', {}, h('h2', { class: 'day' }, parseName(`${date}-noon`).dayText, date === today && h('span', { class: 'tag' }, '今日')),
+      h('div', { class: 'card events' }, list.map((e) => eventRow(e, e.time))))));
+}
+
 let daysShown = PAGE_DAYS;
 function renderHome() {
   listBar('マーケットニュース');
@@ -263,7 +335,8 @@ function renderHome() {
     return;
   }
   const days = byDay(index.articles.filter((a) => a !== latest));
-  $main.replaceChildren(...(index.numbers ? [numbersCard(index.numbers)] : []), hero(latest, index.summary), ...days.slice(0, daysShown));
+  $main.replaceChildren(h('div', { id: 'missing', role: 'status' }), ...(index.numbers ? [numbersCard(index.numbers)] : []), hero(latest, index.summary), ...eventsCard(), ...days.slice(0, daysShown));
+  showMissing();
   if (days.length > daysShown) {
     $main.append(h('button', { class: 'wide', type: 'button', onclick: () => {
       daysShown += PAGE_DAYS;
@@ -341,7 +414,7 @@ async function renderTopics({ id }, isCurrent, y) {
   const topic = TOPICS.find((t) => t.id === id);
   if (topic) {
     document.title = topic.label;
-    $bar.replaceChildren(h('div', { class: 'bar-row' }, h('a', { href: '#/topics' }, icon('back'), '分野'), h('h1', {}, topic.label), h('span', { class: 'bar-gap' })));
+    $bar.replaceChildren(h('div', { class: 'bar-row' }, h('a', { href: '#/topics' }, icon('back'), '分野'), h('h1', {}, topic.label), themeButton()));
   } else listBar('分野別');
   const $out = h('div', {}, h('p', { class: 'note' }, '読み込み中です。'));
   $main.replaceChildren(segmented('period', '期間', PERIODS, period, (v) => { period = v; show(); }), $out);
@@ -408,7 +481,7 @@ function block(b) {
     return h(b.start ? 'ol' : 'ul', { start: b.start > 1 && b.start },
       b.items.map((i) => {
         const { head, body } = splitHead(i.s);
-        return h('li', {}, head && h('strong', { class: 'hl' }, head), rich(body), i.sub.map(block));
+        return h('li', { class: isKnown(i.s) && 'known' }, head && h('strong', { class: 'hl' }, head), rich(body), i.sub.map(block));
       }));
   }
   if (b.t === 'table') {
@@ -448,23 +521,38 @@ function jump(el) {
   el.scrollIntoView();
 }
 
-function closeToc() {
-  document.getElementById('toc')?.remove();
-  document.querySelector('.toc-btn')?.setAttribute('aria-expanded', 'false');
+function closeMenus() {
+  for (const el of $bar.querySelectorAll('#toc, #theme-menu')) el.remove();
+  for (const el of $bar.querySelectorAll('[aria-expanded]')) el.setAttribute('aria-expanded', 'false');
 }
-addEventListener('click', (e) => { if (!$bar.contains(e.target)) closeToc(); });
-addEventListener('keydown', (e) => { if (e.key === 'Escape') closeToc(); });
+addEventListener('click', (e) => { if (!$bar.contains(e.target)) closeMenus(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
 
 function articleBar(id, sections) {
   const toc = sections.length > 0 && h('button', { class: 'toc-btn', type: 'button', 'aria-expanded': 'false', onclick: (e) => {
-    if (document.getElementById('toc')) return closeToc();
+    const had = document.getElementById('toc');
+    closeMenus();
+    if (had) return;
     e.currentTarget.setAttribute('aria-expanded', 'true');
     $bar.append(h('div', { id: 'toc' }, sections.map(({ title, el }) =>
-      h('button', { type: 'button', onclick: () => { closeToc(); jump(el); } }, title))));
+      h('button', { type: 'button', onclick: () => { closeMenus(); jump(el); } }, title))));
   } }, icon('toc'), '目次');
   $bar.replaceChildren(h('div', { class: 'bar-row' },
-    h('a', { href: lastList }, icon('back'), { '#/search': '検索', '#/saved': '保存', '#/digest': 'まとめ' }[lastList] ?? (lastList.startsWith('#/topics') ? '分野' : '一覧')),
-    h('div', { class: 'bar-actions' }, toc, id && starButton(id))));
+    h('a', { href: lastList }, icon('back'), { '#/search': '検索', '#/saved': '保存', '#/digest': 'まとめ', '#/events': '予定' }[lastList] ?? (lastList.startsWith('#/topics') ? '分野' : '一覧')),
+    h('div', { class: 'bar-actions' }, toc, id && starButton(id), themeButton())));
+}
+
+let hideKnown = false; // 記事を移っても選択を保つ
+/** 前の便から変わっていない項目を隠すボタン。サマリーは隠さない */
+function knownButton(article, n) {
+  const btn = h('button', { class: 'known-btn', type: 'button', onclick: () => { hideKnown = !hideKnown; show(); } });
+  const show = () => {
+    article.classList.toggle('hide-known', hideKnown);
+    btn.setAttribute('aria-pressed', String(hideKnown));
+    btn.textContent = hideKnown ? `既報${n}件を隠しています` : `既報${n}件を隠す`;
+  };
+  show();
+  return btn;
 }
 
 async function renderArticle({ id, section }, isCurrent) {
@@ -504,12 +592,25 @@ async function renderArticle({ id, section }, isCurrent) {
   }
   if (!body.length) body = [h('p', { class: 'note' }, 'この記事は本文が空です。')];
   articleBar(a.id, toc);
-  $main.replaceChildren(h('article', { class: 'article' },
+  for (const el of body) {
+    if (el.classList.contains('sum')) for (const li of el.querySelectorAll('.known')) li.classList.remove('known');
+  }
+  const article = h('article', { class: 'article' },
     h('header', {},
       h('div', { class: 'latest-head' }, badge(a), sampleTag(a)),
       h('h1', {}, a.dateText),
       h('p', { class: 'meta' }, a.created ? `作成 ${a.created}` : '作成時刻の記載なし')),
-    body, pager(a.id)));
+    body, pager(a.id));
+  const known = article.querySelectorAll('li.known').length;
+  for (const el of body) {
+    // 中身がすべて既報の節は、見出しごと隠す
+    const parts = [...el.querySelectorAll('.body > *')].flatMap((x) => (/^[UO]L$/.test(x.tagName) ? [...x.children] : [x]));
+    el.classList.toggle('all-known', parts.length > 0 && parts.every((x) => x.classList.contains('known')));
+  }
+  // 検索や分野別から特定の節を開いたときは、隠さずに見せる
+  if (section !== null) hideKnown = false;
+  if (known) article.querySelector('header').append(knownButton(article, known));
+  $main.replaceChildren(article);
   read.set(a.id, true);
   const target = section !== null && $main.querySelectorAll('.article > section, .article > details')[+section];
   if (target) jump(target);
