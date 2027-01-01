@@ -236,7 +236,7 @@ function hero(a, summary) {
     h('div', { class: 'latest-head' }, badge(a), !read.has(a.id) && h('span', { class: 'new' }, '未読'), sampleTag(a)),
     h('h2', {}, a.dateText, time(a) && !a.digest && h('span', {}, `${time(a)} 作成`)),
     summary?.length
-      ? h('ol', {}, summary.map((s) => h('li', {}, s)))
+      ? h('ol', {}, summary.map((s) => h('li', {}, h('span', {}, s))))
       : h('p', { class: 'note' }, 'サマリーを読み取れませんでした。本文を開いて確認してください。'),
     h('span', { class: 'more' }, a.digest ? 'まとめを読む' : '記事を読む', icon('go')));
 }
@@ -365,7 +365,9 @@ const tokens = (list) => list.map((t) => {
   if (t.k === 'b') return h('strong', {}, tokens(t.c));
   return h('a', { class: 'src', href: t.url, target: '_blank', rel: 'noopener noreferrer' }, t.s);
 });
-const rich = (s) => tokens(inline(s));
+// 出典が続くときは1つずつ改行せず、横に並べる
+const rich = (s) => tokens(inline(s).filter((t, i, all) =>
+  !(t.k === 'br' && all[i - 1]?.k === 'link' && all[i + 1]?.k === 'link')));
 
 function block(b) {
   if (b.t === 'h') return h('h3', {}, rich(b.s));
