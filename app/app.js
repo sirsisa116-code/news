@@ -18,6 +18,28 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
+// 線画アイコン(24x24)
+const ICONS = {
+  morning: 'M3 18h18M7 18a5 5 0 0 1 10 0M12 5v4M4.5 10.5l2 2M19.5 10.5l-2 2M7 21.5h10',
+  noon: 'M16.5 12a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4',
+  evening: 'M20 14.2A8.3 8.3 0 1 1 9.8 4a6.6 6.6 0 0 0 10.2 10.2z',
+  star: 'M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z',
+  toc: 'M8.5 6.5H20M8.5 12H20M8.5 17.5H20M4 6.5h.5M4 12h.5M4 17.5h.5',
+  back: 'M14.5 5.5L8 12l6.5 6.5',
+  go: 'M5 12h14M13 6l6 6-6 6',
+  refresh: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 3.5v4h-4',
+};
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
 // github.io では他のページと保存領域が共通なので、名前に接頭辞を付ける
 function makeSet(name) {
   const key = `market-news:${name}`;
@@ -173,7 +195,8 @@ function listBar(title) {
   document.title = title;
   $bar.replaceChildren(h('div', { class: 'bar-row' },
     h('h1', {}, title),
-    h('button', { class: 'status', type: 'button', 'aria-label': '更新を確認', 'aria-live': 'polite', onclick: refresh }, status)));
+    h('button', { class: 'refresh', type: 'button', title: '更新を確認', onclick: refresh },
+      h('span', { class: 'status', 'aria-live': 'polite' }, status), icon('refresh'))));
 }
 
 /* ---------- 一覧 ---------- */
@@ -182,17 +205,22 @@ const time = (a) => a.created?.slice(-5).replace(/^ /, '') ?? '';
 const sampleTag = (a) => a.sample && h('span', { class: 'tag' }, 'サンプル');
 const unread = (a) => !read.has(a.id) && h('span', { class: 'sr' }, '未読');
 
+const badge = (a) => h('span', { class: `badge ${a.edition}` }, icon(a.edition), a.label);
+
 function row(a) {
   return h('a', { class: `row${read.has(a.id) ? ' read' : ''}`, href: `#/a/${a.id}` },
-    h('span', { class: 'dot' }), h('b', {}, a.label, unread(a)),
-    h('span', { class: 'lead' }, a.lead || '(サマリーなし)'));
+    h('span', { class: `tile ${a.edition}` }, icon(a.edition)),
+    h('span', { class: 'row-text' },
+      h('span', { class: 'row-head' }, h('b', {}, a.label), time(a) && h('span', {}, time(a)),
+        h('span', { class: 'dot' }), unread(a)),
+      h('span', { class: 'lead' }, a.lead || '(サマリーなし)')));
 }
 
 function byDay(list) {
   const days = Map.groupBy ? Map.groupBy(list, (a) => a.date) : list.reduce(
     (m, a) => m.set(a.date, [...(m.get(a.date) ?? []), a]), new Map());
   return [...days.values()].map((items) => h('section', {},
-    h('h2', { class: 'day' }, items[0].dateText, sampleTag(items[0])), items.map(row)));
+    h('h2', { class: 'day' }, items[0].dateText, sampleTag(items[0])), h('div', { class: 'card' }, items.map(row))));
 }
 
 let daysShown = PAGE_DAYS;
@@ -209,12 +237,12 @@ function renderHome() {
   const days = byDay(rest);
   $main.replaceChildren(
     h('a', { class: 'latest', href: `#/a/${latest.id}` },
-      h('h2', {}, !isRead && h('span', { class: 'dot' }), `${latest.label} ${latest.dateText}`, unread(latest), sampleTag(latest)),
-      time(latest) && h('p', { class: 'meta' }, `${time(latest)} 作成`),
+      h('div', { class: 'latest-head' }, badge(latest), !isRead && h('span', { class: 'new' }, '未読'), sampleTag(latest)),
+      h('h2', {}, latest.dateText, time(latest) && h('span', {}, `${time(latest)} 作成`)),
       index.summary.length
         ? h('ol', {}, index.summary.map((s) => h('li', {}, s)))
         : h('p', { class: 'note' }, 'サマリーを読み取れませんでした。本文を開いて確認してください。'),
-      h('span', { class: 'more' }, '記事を読む')),
+      h('span', { class: 'more' }, '記事を読む', icon('go'))),
     ...days.slice(0, daysShown));
   if (days.length > daysShown) {
     $main.append(h('button', { class: 'wide', type: 'button', onclick: () => {
@@ -253,7 +281,7 @@ function block(b) {
     const [head, ...rows] = b.rows;
     return h('div', { class: 'scroll', tabindex: '0' }, h('table', {},
       h('thead', {}, h('tr', {}, head.map((c) => h('th', {}, rich(c))))),
-      h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, rich(c))))))));
+      h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => h('td', { class: c.length <= 8 && 'short' }, rich(c))))))));
   }
   return h('p', {}, rich(b.s));
 }
@@ -266,17 +294,9 @@ function pager(id) {
     link(index.articles[i + 1], 'prev', '前の便'), i > 0 && link(index.articles[i - 1], 'next', '次の便'));
 }
 
-const STAR = 'M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z';
 function starButton(id) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  const path = document.createElementNS(ns, 'path');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  path.setAttribute('d', STAR);
-  svg.append(path);
   const label = h('span', {});
-  const btn = h('button', { class: 'star', type: 'button', onclick: () => { stars.set(id, !stars.has(id)); show(); } }, svg, label);
+  const btn = h('button', { class: 'star', type: 'button', onclick: () => { stars.set(id, !stars.has(id)); show(); } }, icon('star'), label);
   const show = () => {
     btn.setAttribute('aria-pressed', stars.has(id));
     label.textContent = stars.has(id) ? '保存済み' : '保存';
@@ -303,9 +323,9 @@ function articleBar(id, sections) {
     e.currentTarget.setAttribute('aria-expanded', 'true');
     $bar.append(h('div', { id: 'toc' }, sections.map(({ title, el }) =>
       h('button', { type: 'button', onclick: () => { closeToc(); jump(el); } }, title))));
-  } }, '目次');
+  } }, icon('toc'), '目次');
   $bar.replaceChildren(h('div', { class: 'bar-row' },
-    h('a', { href: lastList }, { '#/search': '検索に戻る', '#/saved': '保存に戻る' }[lastList] ?? '一覧に戻る'),
+    h('a', { href: lastList }, icon('back'), { '#/search': '検索', '#/saved': '保存' }[lastList] ?? '一覧'),
     h('div', { class: 'bar-actions' }, toc, id && starButton(id))));
 }
 
@@ -337,7 +357,7 @@ async function renderArticle({ id, section }, isCurrent) {
     body = parseArticle(md).sections.map((s) => {
       const content = h('div', { class: 'body' }, s.blocks.map(block));
       if (!s.title) return h('section', { class: 'plain' }, content);
-      const el = h('details', { class: 'sec', open: true }, h('summary', {}, h('h2', {}, s.title)), content);
+      const el = h('details', { class: `sec${/サマリ|要約/.test(s.title) ? ' sum' : ''}`, open: true }, h('summary', {}, h('h2', {}, s.title)), content);
       toc.push({ title: s.title, el });
       return el;
     });
@@ -347,8 +367,10 @@ async function renderArticle({ id, section }, isCurrent) {
   if (!body.length) body = [h('p', { class: 'note' }, 'この記事は本文が空です。')];
   articleBar(a.id, toc);
   $main.replaceChildren(h('article', { class: 'article' },
-    h('h1', {}, `${a.label} ${a.dateText}`, sampleTag(a)),
-    h('p', { class: 'meta' }, a.created ? `作成 ${a.created}` : '作成時刻の記載なし'),
+    h('header', {},
+      h('div', { class: 'latest-head' }, badge(a), sampleTag(a)),
+      h('h1', {}, a.dateText),
+      h('p', { class: 'meta' }, a.created ? `作成 ${a.created}` : '作成時刻の記載なし')),
     body, pager(a.id)));
   read.set(a.id, true);
   const target = section !== null && $main.querySelectorAll('.article > section, .article > details')[+section];
@@ -437,7 +459,7 @@ async function runSearch(restoreY = 0) {
       hits.length > LIMIT && `(新しい${LIMIT}件を表示)`,
       missing > 0 && ` ${missing}か月分は取得できず、検索の対象外です。`),
     ...hits.slice(0, LIMIT).map(({ a, lines }) => h('a', { class: 'hit', href: `#/a/${a.id}?s=${lines[0].section}` },
-      h('b', {}, `${a.dateText} ${a.label}`), sampleTag(a),
+      h('span', { class: 'hit-head' }, badge(a), h('b', {}, a.dateText), sampleTag(a)),
       lines.map((l) => h('p', {}, l.title && h('span', {}, l.title), highlight(l.text, words))))));
   if (restoreY) scrollTo(0, restoreY);
 }
